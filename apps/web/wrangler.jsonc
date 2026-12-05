@@ -1,0 +1,181 @@
+/**
+ * For more details on how to configure Wrangler, refer to:
+ * https://developers.cloudflare.com/workers/wrangler/configuration/
+ *
+ * Top-level config is the local environment: `vite dev` and tests use it, and Miniflare
+ * simulates its bindings under .wrangler/state. stage and production live in `env` with
+ * their own resources (same account, names suffixed per env); always deploy with --env.
+ *
+ * Bindings, vars and secrets are not inherited by `env` entries, so each env repeats them.
+ * Keep the three blocks in sync. Resource ids come from scripts/setup-cloudflare.sh.
+ */
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "vidflare",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-04",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"],
+  },
+  // Append a new tag for every new Durable Object class. Never edit or reuse a tag.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VideoStats"] }],
+  "observability": {
+    "enabled": true,
+  },
+  "upload_source_maps": true,
+
+  // STREAM_CUSTOMER_CODE: the account's Stream playback subdomain (customer-<code>.cloudflarestream.com).
+  // Public (it is in every embed URL) and the same in every env, since they share one account.
+  "vars": { "ENVIRONMENT": "local", "STREAM_CUSTOMER_CODE": "0fq81iqdnjco39qo" },
+  // Nightly reconcile (lib/reconcile.ts, RECONCILE_CRON). Set in every env, so no env can lose
+  // it by accident. Locally it never fires on its own: trigger it with
+  // `curl "http://localhost:5173/cdn-cgi/handler/scheduled?cron=0+3+*+*+*"`.
+  "triggers": { "crons": ["0 3 * * *"] },
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vidflare-db",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "kv_namespaces": [{ "binding": "CACHE" }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "vidflare-media" }],
+  "queues": {
+    "producers": [{ "binding": "EVENTS", "queue": "stream-events" }],
+    "consumers": [{ "queue": "stream-events", "max_batch_size": 10 }],
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "VIDEO_STATS", "class_name": "VideoStats" }],
+  },
+  // Workers Rate Limiting (middleware/rate-limit.ts). Counted per Cloudflare location over the
+  // period (10 or 60 s). namespace_id is account-wide, so every env has its own ids; keep the
+  // limits the same in all three blocks.
+  "ratelimits": [
+    { "name": "AUTH_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "COMMENT_LIMITER", "namespace_id": "1002", "simple": { "limit": 5, "period": 60 } },
+    { "name": "UPLOAD_LIMITER", "namespace_id": "1003", "simple": { "limit": 5, "period": 60 } },
+    { "name": "VIEW_LIMITER", "namespace_id": "1004", "simple": { "limit": 60, "period": 60 } },
+  ],
+  // Set with `wrangler secret put --env <env>`; locally from .dev.vars (see .dev.vars.example).
+  // Listing them types them in Env and warns when one is missing.
+  "secrets": {
+    "required": [
+      "STREAM_ACCOUNT_ID",
+      "STREAM_API_TOKEN",
+      "STREAM_WEBHOOK_SECRET",
+      "TURNSTILE_SECRET",
+      "AUTH_SECRET",
+      "SENTRY_DSN",
+      // Bearer token for the manual takedown API (docs/Moderation.md).
+      "MODERATION_TOKEN",
+    ],
+  },
+
+  "env": {
+    // Worker: vidflare-stage
+    "stage": {
+      "vars": { "ENVIRONMENT": "stage", "STREAM_CUSTOMER_CODE": "0fq81iqdnjco39qo" },
+      "triggers": { "crons": ["0 3 * * *"] },
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "vidflare-db-stage",
+          "database_id": "7156f918-6a91-41e5-bb47-8894f1154fd4",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "kv_namespaces": [{ "binding": "CACHE", "id": "55279f02bfd5427fa0fba6a5545c663e" }],
+      "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "vidflare-media-stage" }],
+      "queues": {
+        "producers": [{ "binding": "EVENTS", "queue": "stream-events-stage" }],
+        "consumers": [{ "queue": "stream-events-stage", "max_batch_size": 10 }],
+      },
+      "durable_objects": {
+        "bindings": [{ "name": "VIDEO_STATS", "class_name": "VideoStats" }],
+      },
+      "ratelimits": [
+        { "name": "AUTH_LIMITER", "namespace_id": "2001", "simple": { "limit": 10, "period": 60 } },
+        {
+          "name": "COMMENT_LIMITER",
+          "namespace_id": "2002",
+          "simple": { "limit": 5, "period": 60 },
+        },
+        {
+          "name": "UPLOAD_LIMITER",
+          "namespace_id": "2003",
+          "simple": { "limit": 5, "period": 60 },
+        },
+        { "name": "VIEW_LIMITER", "namespace_id": "2004", "simple": { "limit": 60, "period": 60 } },
+      ],
+      "secrets": {
+        "required": [
+          "STREAM_ACCOUNT_ID",
+          "STREAM_API_TOKEN",
+          "STREAM_WEBHOOK_SECRET",
+          "TURNSTILE_SECRET",
+          "AUTH_SECRET",
+          "SENTRY_DSN",
+          "MODERATION_TOKEN",
+        ],
+      },
+    },
+
+    // Worker: vidflare-production
+    "production": {
+      "vars": { "ENVIRONMENT": "production", "STREAM_CUSTOMER_CODE": "0fq81iqdnjco39qo" },
+      "triggers": { "crons": ["0 3 * * *"] },
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "vidflare-db-production",
+          "database_id": "14068bfc-7c98-40e0-ac86-20675d9239ba",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "kv_namespaces": [{ "binding": "CACHE", "id": "27cc632987c24f938b689bab86f22923" }],
+      "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "vidflare-media-production" }],
+      "queues": {
+        "producers": [
+          { "binding": "EVENTS", "queue": "stream-events-production" },
+          // Production only: the account's single Stream webhook lands here, and stage-tagged
+          // events are forwarded to stage's queue (see "Stream across environments").
+          { "binding": "STAGE_EVENTS", "queue": "stream-events-stage" },
+        ],
+        "consumers": [{ "queue": "stream-events-production", "max_batch_size": 10 }],
+      },
+      "durable_objects": {
+        "bindings": [{ "name": "VIDEO_STATS", "class_name": "VideoStats" }],
+      },
+      "ratelimits": [
+        { "name": "AUTH_LIMITER", "namespace_id": "3001", "simple": { "limit": 10, "period": 60 } },
+        {
+          "name": "COMMENT_LIMITER",
+          "namespace_id": "3002",
+          "simple": { "limit": 5, "period": 60 },
+        },
+        {
+          "name": "UPLOAD_LIMITER",
+          "namespace_id": "3003",
+          "simple": { "limit": 5, "period": 60 },
+        },
+        { "name": "VIEW_LIMITER", "namespace_id": "3004", "simple": { "limit": 60, "period": 60 } },
+      ],
+      "secrets": {
+        "required": [
+          "STREAM_ACCOUNT_ID",
+          "STREAM_API_TOKEN",
+          "STREAM_WEBHOOK_SECRET",
+          "TURNSTILE_SECRET",
+          "AUTH_SECRET",
+          "SENTRY_DSN",
+          "MODERATION_TOKEN",
+        ],
+      },
+    },
+  },
+}
