@@ -1,5 +1,7 @@
 # Cloudflare setup (stage and production)
 
+> **Changing in Phase 5.** After the cutover, Cloudflare keeps the Worker, KV, R2, rate limiters, Turnstile, DNS, the tunnels to the core and (from Phase 7) the `media.<domain>` CDN. D1 and Queues are removed, and the core's AWS setup moves to `docs/AwsSetup.md`. See [Roadmap.md](Roadmap.md).
+
 One-time setup of the remote environments. Both live in the same Cloudflare account with names suffixed per environment; local development needs none of this (see [LocalDevelopment.md](LocalDevelopment.md)).
 
 | | stage | production |

@@ -2,6 +2,34 @@
 
 Task tracker for the MVP, derived from [Roadmap.md](Roadmap.md). Tick items as they land; when a phase's exit criterion is met, tick it here and in the roadmap.
 
+## Phase 0: Rename to argus-tube (next)
+
+The project was imported from a base project named vidflare. Rename everything before Phase 5, while nothing is public: Cloudflare can't rename D1 databases, R2 buckets or Workers, so those are recreated, and stage data is reset. D1 and the queues are recreated too, even though Phase 5 removes them, so config stays consistent and simple until then. Plan: [Roadmap.md](Roadmap.md).
+
+**Code and repo**
+- [ ] Root `package.json` name `argus-tube`; `@vidflare/shared` → `@argus-tube/shared` (`packages/shared/package.json`, `apps/web/package.json`, every import, `pnpm install` to refresh the lockfile)
+- [ ] User-visible brand: `<title>` in `apps/web/index.html`, the header in `routes/__root.tsx`, any other UI text
+- [ ] Test hosts `vidflare.app` / `vidflare.test` → `argus-tube.test` (`sentry-scrub.test.ts`, `sentry.test.ts`, worker test helpers)
+- [ ] `wrangler.jsonc`: Worker `name` `argus-tube`, D1 `argus-tube-db[-<env>]`, R2 `argus-tube-media[-<env>]` (new ids filled in after the resources exist); `wrangler types`
+- [ ] Scripts and CI: `apps/web/package.json` D1 scripts, `scripts/setup-cloudflare.sh`, `deploy-stage.yml`, `deploy-production.yml`
+- [ ] Docs and agent guides: README, every `CLAUDE.md`, LocalDevelopment, CloudflareSetup, SentrySetup, Moderation, and the done items below
+- [ ] Local state: delete `apps/web/.wrangler/state`, run `pnpm --filter web db:setup:local`
+
+**Cloudflare resources (stage, then production)**
+- [ ] Create `argus-tube-db-<env>` (D1) and `argus-tube-media-<env>` (R2) with `scripts/setup-cloudflare.sh`; apply D1 migrations; put the ids in `wrangler.jsonc` (KV namespaces, queues and rate-limit namespaces carry no project name and stay)
+- [ ] Deploy Workers `argus-tube-stage` and `argus-tube-production`; set every secret on them again (secrets don't carry over to a new Worker name); move routes / custom domains
+- [ ] Repoint the account's Stream webhook to the new production Worker; store the returned secret as production's `STREAM_WEBHOOK_SECRET`
+- [ ] Smoke test stage (sign up, upload, ready via webhook, watch), then delete the old Workers, D1 databases and R2 buckets
+- [ ] Rename the Stream API tokens (`argus-tube-<env>-stream`), Turnstile widgets and allowed hostnames if they carry the old name
+
+**Sentry**
+- [ ] Rename the Sentry project to `argus-tube`; update the `SENTRY_PROJECT` GitHub variable; new org token `argus-tube-ci` in `SENTRY_AUTH_TOKEN`, old one revoked
+
+**Exit criteria**
+- [ ] A case-insensitive `git grep` for the old name finds only the history note at the top of the roadmap
+- [ ] `pnpm typecheck && pnpm lint && pnpm test` and the local E2E journey pass
+- [ ] Stage runs as `argus-tube-stage` on the new resources, with webhooks arriving; old resources deleted
+
 ## Phase 1: Foundation (weeks 1–2)
 
 **Repo and tooling**
@@ -136,25 +164,120 @@ Task tracker for the MVP, derived from [Roadmap.md](Roadmap.md). Tick items as t
 - [x] Custom spans: `stream.create_upload`, `queue.stream_event`, `stats.flush`
 - [x] Metrics from the roadmap table (upload, webhook, views, flush, auth, client timings)
 - [x] `beforeSend` scrubbing `Cookie` / `Authorization`; replay text masking
-- [ ] Alerts: new prod issue, `/api` error rate > 2%, p95 video detail > 500 ms, `upload.failed` spike, `webhook.signature_invalid` > 0, missed cron check-in (defined in [SentrySetup.md](SentrySetup.md) step 8; left: create them in Sentry after the first production deploy)
-- [ ] Dashboards: upload funnel, API p95 per route, queue processing time, views per hour (defined in [SentrySetup.md](SentrySetup.md) step 9; left: build it in Sentry)
+- Alerts and dashboards: moved to Phase 6 (they change with the core)
 
 **Testing and launch**
 - [x] Vitest route/unit tests in the Workers runtime (status transitions, idempotency, ownership)
-- [ ] Playwright E2E against stage: sign up → upload → watch → like → comment (suite in `apps/web/e2e`, passes against local dev; left: a green run with `E2E_BASE_URL=<stage>` once this branch is on stage)
-- [ ] Budget alerts on Stream and Workers usage
-- [ ] Production deploy behind the custom domain
+- E2E against stage, budget alerts, production deploy: moved to Phase 6
 
 **Exit criteria**
-- [ ] E2E suite green
-- [ ] Sentry alerts and dashboards in place, source maps resolving
-- [ ] Production deployed behind the domain → **Public beta**
+- Superseded on Dec 8, 2026: the public beta waits for the core extraction (Phase 5); its launch items are in Phase 6. See the roadmap.
+
+## Phase 5: Core extraction (Cloudflare edge + AWS core)
+
+Plan: [Roadmap.md](Roadmap.md) and [ADRs 0001–0004, 0006](adr/). The current Worker keeps running on stage until the cutover (5.6).
+
+**5.1 Core foundation**
+- [ ] Root `Cargo.toml` workspace; `apps/core` crate (actix-web, sqlx, tokio, tracing, config, secrecy, serde, uuid v7, argon2, utoipa)
+- [ ] `configuration/{base,local,stage,production}.yaml` + `APP__*` env overrides; `SecretString` for secrets
+- [ ] Telemetry: `tracing` JSON subscriber, `TracingLogger` request id (from `X-Request-Id`), Sentry (`sentry-actix`, `sentry-tracing`, `send_default_pii: false`, `before_send` scrubber)
+- [ ] Check which Sentry metrics the Rust SDK supports; record the fallback in the roadmap
+- [ ] `GET /health_check`; JSON errors `{ error, requestId }` reported to Sentry
+- [ ] Postgres schema as sqlx migrations (all tables, `CHECK`s, indexes, generated `tsvector` + GIN, `jobs`, `video_views`); seed script with the same sample data
+- [ ] `tests/api/helpers.rs` `spawn_app()` (random port, database per test); `.sqlx/` offline data committed
+- [ ] Dockerfile (`cargo-chef`, non-root, distroless or slim); `compose.yaml` (core, Postgres, MinIO)
+- [ ] `core` CLI: `serve` (API + job loop + periodic tasks) and `migrate`
+- [ ] CI job: `cargo fmt --check`, `clippy -D warnings`, `cargo test` (Postgres service), `cargo sqlx prepare --check`, `cargo deny`
+- [ ] `apps/core/CLAUDE.md` with the core conventions; layout in root `CLAUDE.md` updated
+
+**5.2 AWS and the edge ↔ core link**
+- [x] Decide IaC and the AWS region: Terraform for AWS, Cloudflare stays on wrangler + `setup-cloudflare.sh`; region `sa-east-1` (São Paulo) ([ADR 0006](adr/0006-aws-region-and-iac.md))
+- [ ] `infra/bootstrap`: Terraform state bucket (S3 backend, native lock file), ECR repositories, GitHub OIDC deploy role
+- [ ] Terraform CI: `fmt -check`, `validate`, `plan` on PRs touching `infra/`; manual `apply` workflow per environment with approval
+- [ ] `infra/envs/<env>` in `sa-east-1`: VPC (2 AZs, public + private subnets, NAT, S3 gateway endpoint), ECS cluster, ECR, RDS Postgres 16 (stage single-AZ; production Multi-AZ + PITR), Secrets Manager, CloudWatch log groups
+- [ ] Cloudflare Tunnel per env (`core-stage`, `core-production`), `cloudflared` ECS service ×2
+- [ ] Edge signature: Worker signs (`X-Edge-Signature`, `EDGE_SHARED_SECRET`), core middleware verifies (5 min tolerance, `edge.signature_invalid` metric)
+- [ ] `utoipa` spec → `apps/core/openapi.json`; `packages/core-client` (`openapi-typescript`); `pnpm gen:core-client`; CI freshness check
+- [ ] Worker core client (`openapi-fetch`) forwarding `X-Request-Id`, `X-Client-IP`, cookie, `sentry-trace`, `baggage`; `edge.core_call` span, `edge.core_latency` metric; 502/503 mapping
+- [ ] `POST /api/internal/cache/purge` (separate Hono sub-app, `CORE_SHARED_SECRET`); core `cache_purge` job calling it
+- [ ] Shared test vectors in `packages/shared/fixtures/`, run by Vitest and by the core's domain tests
+- [ ] Deploy workflows: image → ECR, `core migrate` one-off task, ECS service update, then `wrangler deploy`; Sentry release for the core
+- [ ] `CORE_URL` var per env in `wrangler.jsonc`; secrets per env (wrangler + Secrets Manager); `wrangler types`
+
+**5.3 Auth and profile**
+- [ ] Core: sign-up (user + channel + session in one transaction), login, logout, `GET/PATCH /me`, Argon2id, session loader + `require_user`
+- [ ] Worker: auth routes as proxies keeping rate limits (per-user keys on the session cookie hash) and Turnstile
+- [ ] Rust tests ported from `auth.test.ts`, `profile.test.ts`, `session.test.ts`
+
+**5.4 Videos (Stream ported to Rust)**
+- [ ] Core `stream` module: direct creator upload (`meta.env`, `meta.videoId`, `maxDurationSeconds`), delete, status, `requireSignedURLs`; `stream.create_upload` span; `wiremock` tests
+- [ ] Uploads, `uploaded`, status, edit, delete, storage budget and caps
+- [ ] Webhook: Worker verifies HMAC and forwards to its core `/internal/stream-events`; production relays `stage` events to the stage Worker (`STAGE_STREAM_WEBHOOK_SECRET`); remove `STAGE_EVENTS`
+- [ ] `stream_event` job handler with the consumer's rules (idempotent, never downgrade `ready`, unknown uid acked); recorded payloads as fixtures
+- [ ] Job runner: claim with `SKIP LOCKED`, lease + heartbeat, backoff, `max_attempts`, `job.<kind>` spans, `job.lag` metric
+- [ ] Video detail, home feed, channel videos, studio list, studio re-check (`syncWithStream` port)
+- [ ] Nightly reconcile under an advisory lock, Sentry cron monitor `reconcile-videos`, same caps and stage-only orphan cleanup
+- [ ] Worker routes as proxies with the KV cache; lifecycle test (upload → webhook → job → ready) in Rust
+
+**5.5 Social, search and moderation**
+- [ ] Likes, comments (soft delete), subscriptions with counters in one transaction
+- [ ] Views: `video_views` insert + 60 s flush (`stats.flush` span, `stats.flush_rows`, `video.view_recorded`)
+- [ ] Channels, subscriptions feed, search (`websearch_to_tsquery`, public-listing filter)
+- [ ] Avatars: Worker keeps the R2 write, the core stores `avatar_key`
+- [ ] Reports, moderation (token, takedown with Stream `requireSignedURLs`, restore, dismiss)
+- [ ] Rust tests ported from the remaining route tests (ownership, idempotency, counters)
+
+**5.6 Cutover**
+- [ ] Remove D1, Queues, the `VideoStats` DO (add a `deleted_classes` migration tag), Drizzle and `migrations/` from `apps/web`; `wrangler types`
+- [ ] Worker tests rewritten for the gateway role (validation, limits, Turnstile, cache, signing)
+- [ ] Rewrite `apps/web/src/worker/CLAUDE.md`, `LocalDevelopment.md`, `CloudflareSetup.md`, `SentrySetup.md`, `Moderation.md` for the new code; add `docs/AwsSetup.md`
+- [ ] Delete the stage D1 database and queues
+- [ ] Playwright journey green on local (Worker + compose) and on stage
+
+**Exit criteria**
+- [ ] Journey passes on stage with the core on AWS behind the tunnel
+- [ ] Worker has no D1, Queue or Durable Object bindings
+- [ ] Every API route has a Rust integration test (status transitions, idempotency, ownership)
+- [ ] One Sentry trace spans browser → Worker → core → Postgres
+
+## Phase 6: Public beta
+
+- [ ] Alerts: new prod issue, `/api` error rate > 2%, p95 video detail > 500 ms, `upload.failed` spike, `webhook.signature_invalid` > 0, `edge.signature_invalid` > 0, missed `reconcile-videos` check-in, `job.lag` p95 > 5 min (update [SentrySetup.md](SentrySetup.md) step 8, then create them)
+- [ ] Dashboards: upload funnel, API p95 per route (edge and core), job lag and processing time, views per hour, edge → core latency (step 9)
+- [ ] Budget alerts: AWS Budgets (per env), Cloudflare (Stream, Workers, R2)
+- [ ] Playwright E2E green with `E2E_BASE_URL=<stage>`
+- [ ] Source maps resolving for client, Worker and core
+- [ ] Production deploy behind the custom domain; takedown contact published
+
+**Exit criteria**
+- [ ] E2E green, alerts and dashboards in place, budgets set, production live → **Public beta**
+
+## Phase 7: Own media pipeline (replaces Stream)
+
+Plan: [Roadmap.md](Roadmap.md), [ADR 0005](adr/0005-media-pipeline-s3-to-r2.md).
+
+- [ ] `crates/common` extracted (config, telemetry, db, storage, jobs) for the core and the media-worker
+- [ ] S3 originals bucket per env (private, lifecycle: abort multipart > 24 h, failed originals 7 days); R2 credentials for the media-worker; `media.<domain>` custom domain on R2 with cache rules
+- [ ] Core: presigned multipart upload (create, part URLs, complete) with caps; `uploaded` completes and enqueues `transcode` in one transaction
+- [ ] Client: `@uppy/aws-s3` multipart in `UploadDropzone`
+- [ ] `apps/media-worker`: claim jobs, ffprobe checks (15 min cap, valid stream), ffmpeg HLS CMAF ladder + thumbnails, upload to R2, mark ready, enqueue purge; sandboxing; `media.transcode` / `media.upload_r2` spans
+- [ ] `image_variants` job with libvips; avatars move to S3 originals + R2 variants
+- [ ] Client: `HlsPlayer` (hls.js, code-split) replacing `StreamPlayer`; `player.start_time` kept
+- [ ] Takedown: `delete_renditions` job + Cloudflare cache purge by prefix; restore re-transcodes
+- [ ] Reconcile: expired leases, stuck `processing` videos
+- [ ] Tests: lavfi test clip, MinIO as S3 and R2, corrupt input, lease expiry
+- [ ] Backfill: copy beta videos from Stream (downloads API) to S3, transcode, switch per video
+- [ ] Remove Stream: module, webhook route, `stream_uid`, secrets, account webhook; drop "Stream across environments" from the docs
+
+**Exit criteria**
+- [ ] A 5-minute upload goes browser → S3 → media-worker → R2 and plays as adaptive HLS from `media.<domain>`
+- [ ] Every beta video backfilled; Stream removed
 
 ## Post-MVP backlog
 
-- [ ] Live streaming (Stream Live inputs) + chat via Durable Objects and WebSockets
-- [ ] Private videos with signed playback tokens
-- [ ] Auto-captions and tags with Workers AI; semantic search and related videos with Vectorize
-- [ ] Notifications for new uploads (Queues + email provider)
-- [ ] Playlists, comment replies, watch history, Analytics Engine creator dashboards
+- [ ] Live streaming + chat (WebSockets at the edge, core-backed)
+- [ ] Private videos with signed playback URLs
+- [ ] Auto-captions and tags; semantic search and related videos (pgvector)
+- [ ] Notifications for new uploads (`notify` job + email provider)
+- [ ] Playlists, comment replies, watch history, creator analytics
 - [ ] Monetization with an external payment provider

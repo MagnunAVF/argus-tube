@@ -1,5 +1,7 @@
 # Local development
 
+> **Changing in Phase 5.** This describes local dev for the current all-Cloudflare Worker. From Phase 5.1 the Rust core, Postgres and MinIO also run locally through `docker compose`, and the Worker calls the core at `CORE_URL`. This page is rewritten as those pieces land (see [Roadmap.md](Roadmap.md), "Environments and deployment").
+
 Everything runs on your machine except the few services that can't be simulated. Those point at **stage**, never at production.
 
 ## First run

@@ -1,41 +1,62 @@
-# vidflare
+# argus-tube
 
-YouTube-style video platform running 100% on Cloudflare. Creators upload videos; viewers watch, like, comment and subscribe. Cloudflare Stream handles all video bytes.
+YouTube-style video platform. Creators upload videos; viewers watch, like, comment and subscribe. It was imported from a base project with another name; Phase 0 renames what's left of it, and new code, resources and docs always use `argus-tube`.
 
-The plan of record is [docs/Roadmap.md](docs/Roadmap.md). Read it before designing anything new; if a change conflicts with it, update the roadmap in the same change or ask first.
+The architecture is a **hybrid**: Cloudflare runs the edge (React SPA, the Hono Worker as an edge gateway, rate limiting, Turnstile, KV cache, CDN, R2 for processed media), and the application core runs on AWS in `sa-east-1`, São Paulo (Rust API, Postgres, jobs, video and image processing, S3 originals). Cloudflare Stream handles video until our own pipeline replaces it (Phase 7).
+
+The plan of record is [docs/Roadmap.md](docs/Roadmap.md), with its decisions in [docs/adr/](docs/adr/). Read it before designing anything new; if a change conflicts with it, update the roadmap in the same change or ask first.
 
 Task progress is tracked in [docs/TODO.md](docs/TODO.md). Before starting work, pick the next open item there; when an item is done, tick it in the same change.
 
 ## Status
 
-MVP in progress: Phases 1–3 are done and Phase 4 (launch prep) is under way. [docs/TODO.md](docs/TODO.md) has the live state. Keep to the layout below; don't invent an alternative structure.
+Phases 1–4 (MVP on Cloudflare) are done on stage. **Phase 0 (rename to argus-tube) is next**, then Phase 5 (core extraction to Rust + Postgres on AWS); the public beta (Phase 6) waits for it, and Phase 7 replaces Stream. Until the Phase 5 cutover, the current Worker (D1, Queues, Durable Object) keeps running and its guide ([apps/web/src/worker/CLAUDE.md](apps/web/src/worker/CLAUDE.md)) still describes that code. [docs/TODO.md](docs/TODO.md) has the live state. Keep to the layout below; don't invent an alternative structure.
 
-## Layout (pnpm workspace)
+## Layout (pnpm workspace + Cargo workspace)
 
 ```
-apps/web/            # the only deployable: one Worker serving the React SPA + Hono API under /api
+apps/web/            # Cloudflare: one Worker serving the React SPA + Hono API under /api
   src/client/        # React + Vite SPA          → see apps/web/src/client/CLAUDE.md
-  src/worker/        # Hono API, queue consumer, Durable Objects → see apps/web/src/worker/CLAUDE.md
-  migrations/        # D1 migrations (drizzle-kit; FTS5 table and triggers hand-written)
+  src/worker/        # Hono (today: full API, queue consumer, DO; after Phase 5: edge gateway) → see apps/web/src/worker/CLAUDE.md
+  migrations/        # D1 migrations, removed at the Phase 5 cutover
   e2e/               # Playwright E2E of the core journey (pnpm test:e2e)
-packages/shared/     # Zod schemas + DTO types shared by client and worker → see packages/shared/CLAUDE.md
+apps/core/           # Phase 5: Rust core (actix-web + sqlx), API + jobs + scheduled tasks, sqlx migrations
+apps/media-worker/   # Phase 7: Rust ffmpeg / libvips worker
+crates/common/       # Phase 7: code shared by core and media-worker
+packages/shared/     # Zod schemas + DTO types + shared test vectors → see packages/shared/CLAUDE.md
+packages/core-client/ # Phase 5: types generated from the core's OpenAPI spec, used by the Worker
+infra/               # Phase 5: Terraform for AWS only (bootstrap, modules, envs/{stage,production})
+compose.yaml         # Phase 5: local core, Postgres, MinIO
 .github/workflows/   # CI/CD
 ```
 
 ## Stack at a glance
 
-TypeScript (strict) · React + Vite + `@cloudflare/vite-plugin` · TanStack Router + Query · Tailwind + shadcn/ui · Hono on Workers · Zod · Drizzle ORM (D1) · Cloudflare Stream, D1, KV, R2, Queues, Durable Objects, Turnstile · Sentry · Vitest (`@cloudflare/vitest-plugin`) + Playwright · GitHub Actions + Wrangler.
+- **Edge:** TypeScript (strict) · React + Vite + `@cloudflare/vite-plugin` · TanStack Router + Query · Tailwind + shadcn/ui · Hono on Workers · Zod · KV, R2, Workers Rate Limiting, Turnstile · Stream (until Phase 7).
+- **Core:** Rust · actix-web · sqlx (PostgreSQL 16 on RDS) · `config` + `secrecy` · `tracing` · utoipa (OpenAPI) · Argon2id · Postgres job queue · S3 API (`aws-sdk-s3`) · ffmpeg / libvips (Phase 7) · ECS Fargate in `sa-east-1`, Cloudflare Tunnel.
+- **Infrastructure:** AWS through Terraform (`infra/`). Cloudflare through its current tools (`wrangler.jsonc`, `apps/web/scripts/setup-cloudflare.sh`, documented dashboard steps), never through Terraform.
+- **Across both:** Sentry · Vitest (`@cloudflare/vitest-plugin`), `cargo test` (`spawn_app`, `wiremock`), Playwright · GitHub Actions + Wrangler + ECR/ECS.
 
 ## Project-wide rules
 
-- One Worker, one domain, no CORS. Don't add a second deployable or a separate API origin.
-- Video bytes never pass through the Worker. Uploads go browser → Stream (tus); playback comes from Stream's CDN.
-- Types flow from the server: the client calls the API only through the typed Hono RPC client (`hc<AppType>`). No hand-written fetch calls, no codegen.
-- Validation schemas live once in `packages/shared` and are used by both Hono validators and React forms.
-- Public listings (home, channel, subscriptions feed, search) always filter `visibility = 'public' AND status = 'ready'`.
-- No PII in logs, metrics or Sentry: user id only, never email or free text. Both Sentry SDKs set `dataCollection` with user info, cookies, bodies and query strings off, and scrub what's left in `beforeSend` / `beforeSendSpan` (`packages/shared/src/sentry-scrub.ts`).
-- Secrets go through `wrangler secret put` (runtime) or CI secrets (`SENTRY_AUTH_TOKEN`). Never commit them or put them in `wrangler.jsonc` `vars`.
-- Keep to MVP scope. Live streaming, playlists, notifications, recommendations, private/signed videos, monetization and comment replies are post-MVP; don't build them unless asked.
+- **One edge, one domain, no CORS.** The SPA and `/api` are served by one Worker. The core has no public ingress: only the Worker reaches it, through Cloudflare Tunnel, with a signed `X-Edge-Signature`. Don't add another public origin.
+- **Edge vs core.** The Worker handles validation, rate limits, Turnstile, KV cache and routing only. Business logic, data and invariants live in the core. After the cutover, the Worker has no D1, Queue or Durable Object bindings.
+- **Cloud-agnostic core.** Application code uses only containers, Postgres, the S3 API and env vars. No AWS-only services (SQS, Lambda, DynamoDB, …) in application code; AWS specifics stay in `infra/`.
+- **Video bytes never pass through the Worker or the core API.** Uploads go browser → Stream (tus) today, and browser → S3 (presigned multipart) from Phase 7. Playback comes from Stream's CDN today, and from R2 via `media.<domain>` from Phase 7. Processed media is written by the media-worker straight to R2.
+- **Typed contracts.**
+  - The SPA calls the API only through the typed Hono RPC client (`hc<AppType>`): no hand-written fetch calls and no codegen on that side.
+  - The Worker calls the core only through `packages/core-client`, generated from the core's OpenAPI spec. This is the one place codegen is allowed, and the generated files are committed and checked in CI ([ADR 0003](docs/adr/0003-edge-core-openapi-contract.md)).
+- **Validation in two places.** Zod schemas live once in `packages/shared`; the Hono validators and the React forms both use them. The core enforces the same rules with domain types, and both sides run `packages/shared/fixtures/` test vectors.
+- **Public listings filter.** Home, channel, subscriptions feed and search always filter `visibility = 'public' AND status = 'ready'` (and not taken down).
+- **No PII in logs, metrics or Sentry:** user id only, never email or free text.
+  - The JS SDKs set `dataCollection` with user info, cookies, bodies and query strings off, and scrub what's left in `beforeSend` / `beforeSendSpan` (`packages/shared/src/sentry-scrub.ts`).
+  - The Rust SDK runs with `send_default_pii: false` and a `before_send` scrubber tested against the same vectors.
+- **Secrets.**
+  - Edge: `wrangler secret put`.
+  - Core: AWS Secrets Manager, injected as env vars.
+  - CI: `SENTRY_AUTH_TOKEN`, AWS deploy role.
+  - Never commit secrets or put them in `wrangler.jsonc` `vars` or the `configuration/*.yaml` files.
+- **MVP scope.** Live streaming, playlists, notifications, recommendations, private/signed videos, monetization and comment replies are post-MVP; don't build them unless asked.
 
 ## Commands
 
@@ -45,17 +66,25 @@ pnpm dev                 # vite dev (runs the Worker inside Vite)
 pnpm typecheck && pnpm lint && pnpm test                  # Vitest, Worker tests in the Workers runtime
 pnpm test:e2e            # Playwright journey; local dev by default, E2E_BASE_URL=<stage> for stage
 pnpm --filter web exec wrangler types                     # regenerate Env after binding changes
-pnpm --filter web db:setup:local                          # local D1: apply migrations + seed
+pnpm --filter web db:setup:local                          # local D1: apply migrations + seed (until the cutover)
 ```
+
+The core's commands (`docker compose up`, `cargo test`, `cargo sqlx prepare`, `pnpm gen:core-client`) are added here as Phase 5.1 lands them.
 
 ## Environments and deploy
 
-- Local first: develop and test against a local environment on the developer's machine. Use local bindings (D1, KV, R2, Queues, Durable Objects) through `vite dev` / Miniflare, seeded with local data and `.dev.vars`. Every new feature must run and pass its tests locally.
-- If a resource can't run locally (e.g. Cloudflare Stream uploads and encoding, or Turnstile verification), point only that binding or service at its `stage` resource (`remote: true` or stage credentials in `.dev.vars`). Never point local dev at `production`. Stream webhooks never reach local dev; replay recorded payloads instead.
-- [docs/LocalDevelopment.md](docs/LocalDevelopment.md) lists which services point at `stage` locally and how. Update it when that changes.
-- `stage` and `production` are separate environments in one Cloudflare account, each with its own D1, KV, R2 and Queue. They share one Stream library and its single webhook: uploads are tagged `meta.env`, and the production Worker routes each event to that environment's queue. See "Stream across environments" in the roadmap.
-- CI: typecheck + lint + tests on every PR (no per-PR previews; `stage` is where changes are tried before production); push to `dev` deploys `stage` and push to `main` deploys `production` (`wrangler d1 migrations apply --remote` then `wrangler deploy`, plus a Sentry release and source map upload).
+- **Local first.** Develop and test on the developer's machine: the Worker through `vite dev` / Miniflare (KV, R2, rate limits), and from Phase 5 the core, Postgres and MinIO through `docker compose`, seeded with local data. Every new feature must run and pass its tests locally.
+- **Remote services in local dev.**
+  - Only services that can't run locally point at their `stage` resource: Stream until Phase 7, and Turnstile when testing a real challenge. Never point local dev at `production`.
+  - Stream webhooks never reach local dev; replay recorded payloads instead.
+  - [docs/LocalDevelopment.md](docs/LocalDevelopment.md) lists these remote services and how to set them up. Update it when that changes.
+- **Stage and production** are separate environments: each has its own Worker env (KV, R2, rate limits) and its own AWS stack (RDS, S3, ECS, tunnel). Until Phase 7 they share one Stream library and its single webhook, routed by `meta.env` (see "Stream across environments" in the roadmap).
+- **CI:**
+  - Every PR runs typecheck, lint and tests for TypeScript and Rust. There are no per-PR previews: `stage` is where changes are tried before production.
+  - Push to `dev` deploys `stage`, and push to `main` deploys `production`.
+  - Today the deploy is `wrangler d1 migrations apply --remote` then `wrangler deploy`.
+  - From Phase 5 the order is: core image → ECR, `core migrate` task, ECS rollout, then `wrangler deploy`, plus a Sentry release and source map upload. The core must stay compatible with the previous Worker.
 
 ## Done means
 
-Typecheck, lint and tests pass, and any binding change has been followed by `wrangler types`. When a phase exit criterion in the roadmap is met, tick it there.
+Typecheck, lint and tests pass (Rust: `cargo fmt --check`, `clippy -D warnings`, `cargo test`, `cargo sqlx prepare --check`). Any binding change has been followed by `wrangler types`, and any core API change by `pnpm gen:core-client`. When a phase exit criterion in the roadmap is met, tick it there.

@@ -1,5 +1,7 @@
 # apps/web
 
+> **Changing in Phase 5.** This guide describes the current Worker. At the Phase 5 cutover, D1, Queues, the `VideoStats` Durable Object and `migrations/` leave this app, and the Worker becomes the edge gateway in front of the Rust core on AWS (see [docs/Roadmap.md](../../docs/Roadmap.md) and the 5.6 items in [docs/TODO.md](../../docs/TODO.md)). Until then, follow this guide for code that lives here; new business logic goes to `apps/core`.
+
 The single deployable: one Cloudflare Worker that serves the React SPA as static assets and the Hono API under `/api`.
 
 - `src/client/`: React app (see its CLAUDE.md)

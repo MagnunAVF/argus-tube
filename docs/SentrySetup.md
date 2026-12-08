@@ -1,5 +1,7 @@
 # Sentry setup
 
+> **Changing in Phase 5.** The Rust core adds a Sentry SDK (`sentry` + `sentry-actix` + `sentry-tracing`) with its own DSN setting in AWS Secrets Manager. The alerts (step 8) and dashboards (step 9) are updated with the new signals (`edge.signature_invalid`, `job.lag`, edge → core latency) before they're created in Phase 6. See [Roadmap.md](Roadmap.md), "Observability with Sentry".
+
 How to connect vidflare to Sentry for errors, traces and session replays (on error only). The code is already wired; this is the account and configuration side. Commands are run from the repo root.
 
 Without any of this, Sentry stays off: an empty DSN disables the SDK in the Worker and skips it entirely in the browser.

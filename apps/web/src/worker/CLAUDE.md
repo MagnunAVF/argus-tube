@@ -1,5 +1,7 @@
 # Worker (Hono API)
 
+> **Changing in Phase 5.** This describes the current Worker (full API on D1, Queues and a Durable Object). Each Phase 5 milestone ports a slice of it to the Rust core (`apps/core`) and turns the matching Hono routes into thin proxies (validation, rate limits, Turnstile, KV cache, signed call to the core). The rules below stay the reference for behavior to port. This guide is rewritten at the cutover (5.6). See [docs/Roadmap.md](../../../../docs/Roadmap.md).
+
 Hono app on Cloudflare Workers. It also exports the queue consumer, the `scheduled` reconcile job and the `VideoStats` Durable Object.
 
 ## Structure
