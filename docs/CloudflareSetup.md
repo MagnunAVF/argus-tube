@@ -1,6 +1,6 @@
 # Cloudflare setup (stage and production)
 
-> **Changing in Phase 5.** After the cutover, Cloudflare keeps the Worker, KV, R2, rate limiters, Turnstile, DNS, the tunnels to the core and (from Phase 7) the `media.<domain>` CDN. D1 and Queues are removed, and the core's AWS setup moves to `docs/AwsSetup.md`. See [Roadmap.md](Roadmap.md).
+> **Changing in Phase 5.** After the cutover, Cloudflare keeps the Worker, KV, R2, rate limiters, Turnstile, DNS, the tunnels to the core and the `media.<domain>` CDN on R2. D1, Queues and Stream are removed, and the core's AWS setup moves to `docs/AwsSetup.md`. See [Roadmap.md](Roadmap.md).
 
 One-time setup of the remote environments. Both live in the same Cloudflare account with names suffixed per environment; local development needs none of this (see [LocalDevelopment.md](LocalDevelopment.md)).
 
@@ -50,7 +50,7 @@ pnpm exec wrangler d1 migrations apply vidflare-db-production --remote --env pro
    - Name it after the environment it's for (for example `vidflare-stage-stream`). Use one token per environment so either can be rotated alone.
 3. Note the account id (dashboard sidebar, or `wrangler whoami`) for `STREAM_ACCOUNT_ID`.
 
-Both environments share this account's Stream library, and `STREAM_ACCOUNT_ID` is the same value in both. Stream has a single webhook URL per account, so it points at production, which routes each event to the right environment's queue by the upload's `meta.env`. The design is in the roadmap under "Stream across environments".
+Both environments share this account's Stream library, and `STREAM_ACCOUNT_ID` is the same value in both. Stream has a single webhook URL per account, so it points at production, which routes each event to the right environment's queue by the upload's `meta.env`. This setup lasts only until the Phase 5 cutover, which removes Stream ([ADR 0007](adr/0007-drop-stream-before-beta.md)).
 
 4. Register the webhook once production serves `/api/webhooks/stream` with the `STAGE_EVENTS` binding (i.e. after the Phase 2 webhook code is merged to `main` and deployed). The account has one webhook, so this repoints it if one already exists.
 

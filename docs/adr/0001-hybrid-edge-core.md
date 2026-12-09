@@ -18,5 +18,5 @@ The MVP runs 100% on Cloudflare (Workers, D1, KV, R2, Queues, Durable Objects, S
 
 - Every non-cached API call gets one extra hop (edge → core). We measure it (`edge.core_latency`) and keep public reads in KV.
 - Two deploy targets (wrangler and ECS) and two sets of secrets (wrangler and AWS Secrets Manager).
-- D1, Queues and the `VideoStats` Durable Object are removed. Postgres gives us real transactions in place of `db.batch()`.
+- D1, Queues, the `VideoStats` Durable Object and (per [ADR 0007](0007-drop-stream-before-beta.md)) Stream are removed. Postgres gives us real transactions in place of `db.batch()`.
 - The rule "one Worker, no second deployable" becomes "one edge Worker plus a core with no public ingress".

@@ -4,7 +4,7 @@ Status: accepted · Dec 8, 2026
 
 ## Context
 
-Cloudflare Queues carried Stream webhook events, and a Durable Object buffered view counts. The core needs async work (Stream events, cache purges, transcodes, image variants, media deletion) without tying itself to a provider's queue (for example SQS).
+Cloudflare Queues carried Stream webhook events, and a Durable Object buffered view counts. The core needs async work (cache purges, transcodes, image variants, media deletion) without tying itself to a provider's queue (for example SQS).
 
 ## Decision
 

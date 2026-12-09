@@ -1,6 +1,6 @@
 # argus-tube roadmap: Cloudflare edge + AWS core
 
-Oct 28, 2026 (MVP plan) · revised Dec 8, 2026 (hybrid edge + core, own media pipeline, rename)
+Oct 28, 2026 (MVP plan) · revised Dec 8, 2026 (hybrid edge + core, rename; own media pipeline before the beta, Stream dropped)
 
 argus-tube was imported from a base project named **vidflare**. Phase 0 renames everything that still carries the old name (packages, Workers, Cloudflare resources, Sentry, docs). This line is the only place the old name should remain.
 
@@ -8,7 +8,7 @@ argus-tube was imported from a base project named **vidflare**. Phase 0 renames 
 
 A video platform where creators upload videos and viewers watch, like, comment and subscribe.
 
-The MVP (Phases 1–4) shipped to stage running 100% on Cloudflare, with Stream handling all video. Phase 0 gives the project its own name. Then, before the public beta, the platform moves to a **hybrid architecture**: Cloudflare keeps everything at the edge, and the application core moves to AWS. After the beta, our own media pipeline replaces Stream, because Stream's storage and delivery billing is the main cost driver.
+The MVP (Phases 1–4) shipped to stage running 100% on Cloudflare, with Stream handling all video. Phase 0 gives the project its own name. Then, before the public beta, the platform moves to a **hybrid architecture**: Cloudflare keeps everything at the edge, and the application core moves to AWS together with our own media pipeline (S3 originals, an ffmpeg media-worker on ECS, renditions on R2). Stream is not ported to the core: it stays only behind the current Worker on stage until the video routes move to the core, then it is removed. Its storage and delivery billing was the main cost driver, and no production video exists yet, so there is nothing to backfill ([ADR 0007](adr/0007-drop-stream-before-beta.md)).
 
 - **Cloudflare (edge):** React SPA, the Hono Worker as an edge gateway, rate limiting, Turnstile, the edge cache (KV), DNS, and the CDN for all media (R2).
 - **AWS (core), region `sa-east-1` (São Paulo):** the Rust API, Postgres, background jobs, scheduled tasks, video and image processing, and storage for the originals.
@@ -37,8 +37,8 @@ flowchart LR
     W -->|Cloudflare Tunnel<br/>+ X-Edge-Signature| C[core<br/>Rust / actix-web<br/>AWS ECS Fargate]
     C --> PG[(RDS Postgres)]
     C --> J[jobs table<br/>FOR UPDATE SKIP LOCKED]
-    J --> M[media-worker<br/>ffmpeg / libvips<br/>Phase 7]
-    B -->|presigned multipart PUT<br/>original bytes, Phase 7| S3[(S3 originals<br/>AWS)]
+    J --> M[media-worker<br/>ffmpeg / libvips<br/>AWS ECS Fargate]
+    B -->|presigned multipart PUT<br/>original bytes| S3[(S3 originals<br/>AWS)]
     M -->|same-region read| S3
     M -->|HLS, thumbnails, image variants<br/>S3 API| R2[(R2 outputs)]
     B -->|hls.js, img| CDN[media.&lt;domain&gt;<br/>Cloudflare CDN] --> R2
@@ -59,9 +59,9 @@ flowchart LR
 | Async work | core (`jobs` table + worker loop) | Replaces Cloudflare Queues |
 | View counting | core (`video_views` + 60 s flush) | Replaces the `VideoStats` Durable Object |
 | Scheduled tasks | core (tokio interval + Postgres advisory lock) | Nightly reconcile, view flush, job lease recovery |
-| Originals (video, images) | S3 (AWS) | Phase 7; written by the browser through presigned URLs |
-| Processed media | R2, served by the Cloudflare CDN on `media.<domain>` | Phase 7; written by the media-worker. Viewer traffic never leaves Cloudflare, and R2 charges no egress. Avatars stay on R2 via the Worker until then. |
-| Video encoding and delivery | Cloudflare Stream until Phase 7, then our own pipeline | |
+| Originals (video, images) | S3 (AWS) | Written by the browser through presigned URLs |
+| Processed media | R2, served by the Cloudflare CDN on `media.<domain>` | Written by the media-worker. Viewer traffic never leaves Cloudflare, and R2 charges no egress. |
+| Video and image processing | media-worker (AWS ECS Fargate: ffmpeg, libvips) | Claims `transcode` and `image_variants` jobs from Postgres; replaces Cloudflare Stream |
 
 **Edge ↔ core contract and security**
 
@@ -88,14 +88,14 @@ flowchart LR
 | Async jobs | Postgres `jobs` table, `FOR UPDATE SKIP LOCKED` | [ADR 0004](adr/0004-postgres-job-queue.md) |
 | Passwords | Argon2id (`argon2` crate) | Replaces PBKDF2; no production users exist yet |
 | Object storage | S3 (originals), R2 (outputs), both through `aws-sdk-s3` with a configurable endpoint | MinIO locally |
-| Video processing | ffmpeg / ffprobe (Phase 7) | HLS (CMAF), H.264 + AAC |
-| Image processing | libvips (Phase 7) | WebP variants |
-| Player | Stream iframe until Phase 7, then hls.js | |
-| Upload (browser) | tus-js-client to Stream until Phase 7, then `@uppy/aws-s3` multipart to S3 | Bytes never pass through the Worker or the core |
+| Video processing | ffmpeg / ffprobe in the media-worker | HLS (CMAF), H.264 + AAC |
+| Image processing | libvips in the media-worker | WebP variants |
+| Player | hls.js (`HlsPlayer`, code-split) | Replaces the Stream iframe in 5.4 |
+| Upload (browser) | `@uppy/aws-s3` multipart to S3 | Replaces tus-js-client to Stream in 5.4. Bytes never pass through the Worker or the core |
 | Observability | Sentry: `@sentry/cloudflare`, `@sentry/react`, `sentry` + `sentry-actix` + `sentry-tracing` (Rust); `tracing` JSON logs | One trace browser → Worker → core → Postgres |
 | Testing | Vitest (`@cloudflare/vitest-plugin`) for the Worker, `cargo test` with `spawn_app` + a DB per test + `wiremock` for the core, Playwright E2E | |
 | Containers | Multi-stage Dockerfile with `cargo-chef`, images in ECR | |
-| AWS runtime | ECS Fargate (core, cloudflared, media-worker), RDS for PostgreSQL, S3, Secrets Manager, CloudWatch Logs | Region `sa-east-1` (São Paulo) ([ADR 0006](adr/0006-aws-region-and-iac.md)) |
+| AWS runtime | ECS Fargate (core, cloudflared, media-worker; Fargate Spot for the stage media-worker), RDS for PostgreSQL, S3, Secrets Manager, CloudWatch Logs | Region `sa-east-1` (São Paulo) ([ADR 0006](adr/0006-aws-region-and-iac.md)) |
 | Infrastructure as code | AWS: Terraform (`infra/`). Cloudflare: the existing tools (`wrangler.jsonc`, `scripts/setup-cloudflare.sh`, dashboard steps in CloudflareSetup.md) | Terraform owns only AWS resources; nothing on Cloudflare is managed by Terraform ([ADR 0006](adr/0006-aws-region-and-iac.md)) |
 | CI/CD | GitHub Actions: wrangler for the Worker, image build + ECS deploy for the core | `dev` → stage, `main` → production |
 
@@ -111,13 +111,13 @@ argus-tube/
 │  │  ├─ e2e/                    # Playwright journey
 │  │  └─ wrangler.jsonc          # assets, KV, R2, rate limits, vars, secrets (no D1/Queues/DO after Phase 5)
 │  ├─ core/                      # AWS: actix-web API + jobs + scheduled tasks (one binary)
-│  │  ├─ src/{routes,domain,jobs,stream,telemetry,configuration,startup}.rs …
+│  │  ├─ src/{routes,domain,jobs,storage,telemetry,configuration,startup}.rs …
 │  │  ├─ migrations/             # sqlx
 │  │  ├─ configuration/          # base.yaml, local.yaml, stage.yaml, production.yaml
 │  │  ├─ openapi.json            # generated, committed
 │  │  └─ tests/api/              # spawn_app integration tests
-│  └─ media-worker/              # AWS, Phase 7: ffmpeg / libvips worker
-├─ crates/common/                # Phase 7: config, telemetry, db, storage, jobs shared by core and media-worker
+│  └─ media-worker/              # AWS: ffmpeg / libvips worker (5.4)
+├─ crates/common/                # config, telemetry, db, storage, jobs shared by core and media-worker (5.4)
 ├─ packages/
 │  ├─ shared/                    # Zod schemas, limits, sentry-scrub, fixtures/ (shared test vectors)
 │  └─ core-client/               # generated OpenAPI types for the Worker
@@ -129,18 +129,18 @@ argus-tube/
 └─ .github/workflows/
 ```
 
-`crates/common` is created only when the media-worker needs it. Until then, everything lives in `apps/core`.
+`crates/common` is created in 5.4, when the media-worker lands. Until then, everything lives in `apps/core`.
 
 ## Data model (Postgres)
 
-The tables carry over from D1 with Postgres types. The API keeps its current shapes: timestamps go over the wire as epoch milliseconds, so the client doesn't change.
+The tables carry over from D1 with Postgres types, minus `stream_uid`: a video points at its S3 original (`source_key`) and its R2 renditions (`playback_path`). The API keeps its current shapes: timestamps go over the wire as epoch milliseconds, so the client doesn't change.
 
 | Table | Key columns | Notes |
 | --- | --- | --- |
 | `users` | id uuid, email citext unique, password_hash, created_at timestamptz | |
 | `sessions` | id, user_id, expires_at | Cookie holds the session id |
 | `channels` | id, user_id unique, handle citext unique, name, avatar_key, subscriber_count | One channel per user |
-| `videos` | id, channel_id, stream_uid unique (until Phase 7), source_key, playback_path, title, description, status, visibility, duration_s, thumbnail_url, view_count, like_count, comment_count, size_bytes, created_at, published_at, taken_down_at, search tsvector (generated) | `CHECK` on status `uploading → processing → ready / error` and visibility |
+| `videos` | id, channel_id, source_key, playback_path, title, description, status, visibility, duration_s, thumbnail_url, view_count, like_count, comment_count, size_bytes, created_at, published_at, taken_down_at, search tsvector (generated) | `CHECK` on status `uploading → processing → ready / error` and visibility |
 | `likes` | (user_id, video_id) PK, created_at | |
 | `comments` | id, video_id, user_id, body, created_at, deleted_at | Flat |
 | `subscriptions` | (subscriber_id, channel_id) PK, created_at | |
@@ -178,8 +178,9 @@ The routes the browser sees are unchanged. Each Hono route validates, applies ed
 | GET / PATCH | `/api/me` | User | — | Current user and channel / change name or handle (409 if the handle is taken) |
 | GET | `/api/videos?cursor=` | — | KV cache (first page) | Home feed |
 | GET | `/api/videos/:id` | — | KV cache (signed-out) | Video detail + channel + counts |
-| POST | `/api/videos/uploads` | User | `UPLOAD_LIMITER`, Turnstile | Storage budget, create the upload (Stream until Phase 7, presigned S3 multipart after), insert row |
-| POST | `/api/videos/:id/uploaded` | Owner | — | `uploading → processing` (Phase 7: complete multipart + enqueue `transcode`) |
+| POST | `/api/videos/uploads` | User | `UPLOAD_LIMITER`, Turnstile | Storage budget, `CreateMultipartUpload`, insert row, return presigned part URLs |
+| POST | `/api/videos/:id/upload/parts` | Owner | `UPLOAD_LIMITER` | Re-sign part URLs to resume an upload after they expire |
+| POST | `/api/videos/:id/uploaded` | Owner | — | `CompleteMultipartUpload`, then `uploading → processing` + `transcode` job in one transaction |
 | GET | `/api/videos/:id/status` | Owner | — | Status, polled by the upload page |
 | PATCH / DELETE | `/api/videos/:id` | Owner | Purge cache | Edit / delete (media deletion runs as a job) |
 | POST | `/api/videos/:id/view` | — | `VIEW_LIMITER` per IP | Insert into `video_views` |
@@ -192,10 +193,8 @@ The routes the browser sees are unchanged. Each Hono route validates, applies ed
 | GET | `/api/feed/subscriptions?cursor=` | User | — | Subscriptions feed |
 | GET | `/api/search?q=` | — | — | Full-text search |
 | GET | `/api/studio/videos`, `/api/studio/storage` | User | — | Own videos (all statuses), storage used and limits |
-| POST | `/api/studio/videos/:id/recheck` | Owner | — | Re-check a stuck video (Stream until Phase 7; job state after) |
-| POST / DELETE | `/api/me/avatar` | User | Until Phase 7: validate and write to R2, then tell the core the key. Phase 7: presigned S3 PUT | Store `avatar_key` (Phase 7: enqueue `image_variants`) |
-| GET | `/api/media/avatars/:channelId/:file` | — | Serve from R2 (until Phase 7; then `media.<domain>`) | — |
-| POST | `/api/webhooks/stream` | Signature | Verify HMAC, route by `meta.env` (until Phase 7) | `POST /internal/stream-events` → `stream_event` job |
+| POST | `/api/studio/videos/:id/recheck` | Owner | — | Re-check a stuck video: report its job state, re-enqueue a failed or expired `transcode` |
+| POST / DELETE | `/api/me/avatar` | User | `UPLOAD_LIMITER` | Presigned S3 PUT for the original; on confirm, store `avatar_key` and enqueue `image_variants` (variants served from `media.<domain>`) |
 | GET / POST | `/api/moderation/…` | Moderation token | Pass through | Check `MODERATION_TOKEN`, report queue, takedown, restore, dismiss |
 | POST | `/api/internal/cache/purge` | Core signature | Delete the given KV keys | (caller) |
 
@@ -205,32 +204,7 @@ The routes the browser sees are unchanged. Each Hono route validates, applies ed
 
 ## Key flows
 
-### Upload, Phase 5–6 (Stream, ported to the core)
-
-```mermaid
-sequenceDiagram
-    participant B as Browser
-    participant W as Worker (edge)
-    participant C as core (AWS)
-    participant S as Cloudflare Stream
-    B->>W: POST /api/videos/uploads
-    W->>W: rate limit, Turnstile, Zod
-    W->>C: POST /v1/videos/uploads (signed)
-    C->>S: Create direct creator upload (meta env, videoId)
-    C->>C: Insert video (uploading)
-    C-->>B: tus URL (via W)
-    B->>S: tus upload (direct)
-    S->>W: Webhook (production Worker)
-    W->>C: POST /internal/stream-events (env's core)
-    C->>C: stream_event job → ready / error, purge job
-    C->>W: POST /api/internal/cache/purge
-```
-
-The core's `stream` module ports `services/stream.ts` (direct upload, delete, status, `requireSignedURLs`), `lib/stream-sync.ts` and the queue consumer's rules. The consumer becomes the `stream_event` job handler, and its rules carry over unchanged: idempotent, never downgrades `ready`, and unknown uids or a mismatched `meta.videoId` are logged and completed.
-
-**Stream across environments (until Phase 7).** The account still has a single Stream webhook, pointed at the production Worker. Each Worker forwards events tagged with its own `ENVIRONMENT` to its own core. Production also relays `stage`-tagged events to the stage Worker's `/api/webhooks/stream`, re-signed with `STAGE_STREAM_WEBHOOK_SECRET`, which replaces the old `STAGE_EVENTS` queue producer. `local` or untagged events get a `warn` log and a 200. If the core is unreachable, the Worker returns 502. The studio re-check and the nightly reconcile in the core cover missed events. The rest of the earlier design still holds: tag every upload, each environment owns only its own videos, and local dev replays recorded payloads.
-
-### Upload, Phase 7 (own pipeline)
+### Upload (own pipeline)
 
 ```mermaid
 sequenceDiagram
@@ -262,19 +236,21 @@ sequenceDiagram
 - **Sandboxing ffmpeg:** it runs on untrusted input, so it gets `-protocol_whitelist file`, a wall-clock and CPU timeout, `kill_on_drop`, a scratch directory per job, and a non-root, read-only container. The task's network access is limited to S3, R2 and the core.
 - **Images:** avatars and custom thumbnails go to S3 as originals. An `image_variants` job uses libvips to write WebP variants to R2.
 - **Cleanup:** an S3 lifecycle rule aborts multipart uploads left incomplete for more than 24 h. Reconcile re-queues expired leases.
-- **Backfill:** videos uploaded during the beta are copied from Stream (downloads API) into S3, transcoded, and switched over one by one. Then Stream is removed.
+- **Capacity:** one media-worker task per environment to start (Fargate Spot on stage), capped at a few tasks. Jobs queue rather than fail; scale out if `job.lag` for `transcode` grows.
+- **No backfill:** no production video exists, and stage's Stream videos are test data. At the cutover they are deleted with the Stream library ([ADR 0007](adr/0007-drop-stream-before-beta.md)).
+
+**Until 5.4 lands**, the current Worker keeps uploading to Stream on stage, with the account's single webhook routed by `meta.env` as today. Nothing about Stream is ported to the core.
 
 ### Playback
 
-- Until Phase 7, the watch page embeds the Stream iframe by `stream_uid`, as today.
-- From Phase 7, `hls.js` plays `https://media.<domain>/hls/<video_id>/master.m3u8`. The R2 bucket is bound to that custom domain, and Cloudflare cache rules apply. Viewer bytes never touch AWS.
+- `hls.js` plays `https://media.<domain>/hls/<video_id>/master.m3u8`. The R2 bucket is bound to that custom domain, and Cloudflare cache rules apply. Viewer bytes never touch AWS.
 - Video metadata comes from `/api/videos/:id`: KV for signed-out viewers; signed-in viewers go through to the core.
 
 ### Reports and takedown
 
 - A takedown sets `taken_down_at`, which hides the video everywhere (404 for everyone, the owner included), and purges the edge cache.
-- Until Phase 7 it also turns on Stream `requireSignedURLs`. From Phase 7, a `delete_renditions` job removes the R2 objects and purges `media.<domain>/hls/<video_id>/` through the Cloudflare cache purge API. The original stays in S3.
-- Restore clears `taken_down_at` and, from Phase 7, enqueues a fresh `transcode`.
+- A `delete_renditions` job removes the R2 objects and purges `media.<domain>/hls/<video_id>/` through the Cloudflare cache purge API. The original stays in S3.
+- Restore clears `taken_down_at` and enqueues a fresh `transcode`.
 
 ### Views, likes, subscriptions, auth
 
@@ -285,17 +261,17 @@ sequenceDiagram
 
 ## Frontend
 
-The routes and components are unchanged ([apps/web/src/client/CLAUDE.md](../apps/web/src/client/CLAUDE.md)). The SPA still talks only to the Worker through `hc<AppType>`. In Phase 7 the upload page switches from tus-js-client to `@uppy/aws-s3` multipart, and the watch page switches from `StreamPlayer` (iframe) to an `HlsPlayer` (hls.js, code-split).
+The routes and components are unchanged ([apps/web/src/client/CLAUDE.md](../apps/web/src/client/CLAUDE.md)). The SPA still talks only to the Worker through `hc<AppType>`. In 5.4 the upload page switches from tus-js-client to `@uppy/aws-s3` multipart, and the watch page switches from `StreamPlayer` (iframe) to an `HlsPlayer` (hls.js, code-split).
 
 ## Environments and deployment
 
 | | local | stage | production |
 | --- | --- | --- | --- |
 | Edge | `pnpm dev` (Miniflare: KV, R2, rate limits) | Worker `argus-tube-stage` | Worker `argus-tube-production` |
-| Core | `docker compose up` (core, Postgres, MinIO), `CORE_URL=http://localhost:8000` | ECS service `argus-tube-core-stage` behind tunnel `core-stage` | ECS service `argus-tube-core-production` behind tunnel `core-production` |
+| Core | `docker compose up` (core, media-worker, Postgres, MinIO), `CORE_URL=http://localhost:8000` | ECS service `argus-tube-core-stage` behind tunnel `core-stage` | ECS service `argus-tube-core-production` behind tunnel `core-production` |
 | Postgres | Docker | RDS, single-AZ | RDS, Multi-AZ, PITR |
-| Originals (Phase 7) | MinIO bucket `originals` | S3 `argus-tube-originals-stage` | S3 `argus-tube-originals-production` |
-| Outputs | Miniflare R2 / MinIO bucket `media` | R2 `argus-tube-media-stage` | R2 `argus-tube-media-production` |
+| Originals | MinIO bucket `originals` | S3 `argus-tube-originals-stage` | S3 `argus-tube-originals-production` |
+| Outputs | MinIO bucket `media` | R2 `argus-tube-media-stage` | R2 `argus-tube-media-production` |
 
 - **AWS:** one account, region `sa-east-1` (São Paulo), close to the main audience and to Cloudflare's São Paulo location, so the edge → core hop stays short.
 - **Terraform (AWS only):**
@@ -303,16 +279,17 @@ The routes and components are unchanged ([apps/web/src/client/CLAUDE.md](../apps
   - `infra/envs/<env>` builds each environment: VPC with public and private subnets in 2 AZs, NAT, S3 gateway endpoint, ECS cluster and services, RDS, S3, Secrets Manager entries, and CloudWatch log groups.
   - CI runs `terraform fmt -check`, `validate` and `plan` on PRs that touch `infra/`. `apply` runs from a manual workflow per environment, with GitHub environment approval.
   - App deploys never run Terraform. They register a new task definition revision with the new image (Terraform ignores the image field) and roll the service.
-- **Cloudflare stays on its current tools:** `wrangler.jsonc` for Worker bindings, `scripts/setup-cloudflare.sh` for resources, and documented dashboard steps for Stream, Turnstile, the tunnels and the R2 custom domain. Values that AWS needs from Cloudflare (tunnel tokens, R2 credentials) are written into AWS Secrets Manager by hand or from CI, never committed.
-- Core secrets (`DATABASE_URL`, `EDGE_SHARED_SECRET`, `CORE_SHARED_SECRET`, `STREAM_*`, `MODERATION_TOKEN`, `SENTRY_DSN`, R2 credentials) live in AWS Secrets Manager and are injected into ECS tasks as env vars. Worker secrets stay in `wrangler secret put`. Nothing is committed.
+- **Cloudflare stays on its current tools:** `wrangler.jsonc` for Worker bindings, `scripts/setup-cloudflare.sh` for resources, and documented dashboard steps for Turnstile, the tunnels and the R2 custom domain. Values that AWS needs from Cloudflare (tunnel tokens, R2 credentials) are written into AWS Secrets Manager by hand or from CI, never committed.
+- Core secrets (`DATABASE_URL`, `EDGE_SHARED_SECRET`, `CORE_SHARED_SECRET`, `MODERATION_TOKEN`, `SENTRY_DSN`, R2 credentials) live in AWS Secrets Manager and are injected into ECS tasks as env vars. Worker secrets stay in `wrangler secret put`. Nothing is committed.
 - **CI:** every PR runs typecheck, lint and Vitest, plus `cargo fmt --check`, `clippy -D warnings`, `cargo test` (Postgres service container), `cargo sqlx prepare --check`, `cargo deny`, and the OpenAPI/`core-client` freshness check.
 - **On push** (`dev` → stage, `main` → production), in order:
-  1. Build the core image and push it to ECR.
+  1. Build the core and media-worker images and push them to ECR.
   2. Run `core migrate` as a one-off ECS task.
-  3. Roll the core ECS service.
+  3. Roll the core and media-worker ECS services.
   4. `wrangler deploy` the Worker.
   5. Create the Sentry release and upload source maps.
-- **Ordering rule:** the core must stay backward compatible with the previous Worker, because the core deploys first. Add fields; never remove them in the same release.
+- **Ordering rule:** the core must stay backward compatible with the previous Worker, because the core deploys first. Add fields; never remove them in the same release. Job payloads are versioned the same way, since a media-worker of the previous release may still be draining jobs.
+- **Local dev needs no remote media service:** MinIO stands in for both S3 and R2, and the media-worker runs ffmpeg in its container. Only Turnstile can point at stage, to test a real challenge.
 
 ## Milestones
 
@@ -320,23 +297,23 @@ The routes and components are unchanged ([apps/web/src/client/CLAUDE.md](../apps
 | --- | --- | --- | --- |
 | 0. Rename to argus-tube | 9 (est.) | Package, UI, config, scripts, CI and docs renamed; Cloudflare resources recreated under the new name; Sentry renamed | Next |
 | 1. Foundation | 1–2 | Monorepo, D1, auth, CI, Sentry | Done |
-| 2. Upload and watch | 3–4 | Stream upload, webhook + queue, watch, feeds, studio | Done |
+| 2. Upload and watch | 3–4 | Stream upload, webhook + queue, watch, feeds, studio (Stream replaced in Phase 5) | Done |
 | 3. Social | 5–6 | Likes, comments, views (DO), channels, subscriptions | Done |
 | 4. Launch prep | 7–8 | Search, KV cache, Turnstile, rate limits, reconcile, moderation, observability | Done except launch items, which move to Phase 6 |
-| 5. Core extraction | 10–16 (est.) | Rust core on AWS, Postgres, jobs, Stream ported to Rust, edge gateway, tunnel, cutover | After Phase 0 |
-| 6. Public beta | 17–18 (est.) | Alerts, dashboards, budgets, E2E on stage, production deploy | |
-| 7. Own media pipeline | 19–24 (est.) | S3 originals, media-worker (ffmpeg, libvips) → R2, hls.js, backfill from Stream, remove Stream | |
+| 5. Core extraction + media pipeline | 10–19 (est.) | Rust core on AWS, Postgres, jobs, edge gateway, tunnel; S3 originals, media-worker (ffmpeg, libvips) → R2, hls.js; Stream, D1, Queues and the DO removed at the cutover | After Phase 0 |
+| 6. Public beta | 20–21 (est.) | Alerts, dashboards, budgets, E2E on stage, production deploy | |
+| ~~7. Own media pipeline~~ | — | Folded into Phase 5 on Dec 8, 2026 ([ADR 0007](adr/0007-drop-stream-before-beta.md)) | Merged |
 
 Phase 0 is numbered 0 because it fixes the project's identity, but it runs now, between Phase 4 and Phase 5: it is cheap while nothing is public, and everything Phase 5 creates is born with the right name.
 
 **Phase 5 milestones**
 
 1. **5.1 Core foundation:** workspace, config, telemetry, `/health_check`, sqlx schema + seed, `spawn_app`, Dockerfile, `compose.yaml`, CI.
-2. **5.2 AWS + link:** Terraform bootstrap and `sa-east-1` stacks, RDS, ECS, ECR, Secrets Manager, tunnel, edge signature both ways, `core-client` generation, header and trace propagation.
+2. **5.2 AWS + link:** Terraform bootstrap and `sa-east-1` stacks, RDS, ECS, ECR, Secrets Manager, S3 originals, R2 credentials and `media.<domain>`, tunnel, edge signature both ways, `core-client` generation, header and trace propagation.
 3. **5.3 Auth and profile:** sign-up, login, logout, `/me`; the matching Hono routes become proxies.
-4. **5.4 Videos:** Stream module in Rust, uploads, webhook forwarding, `stream_event` jobs, watch, feeds, studio, re-check, nightly reconcile, storage caps.
-5. **5.5 Social:** likes, comments, views + flush, channels, subscriptions, search, avatars, reports, moderation.
-6. **5.6 Cutover:** remove D1, Queues and the Durable Object from the Worker, rewrite the docs for the new code, E2E on stage.
+4. **5.4 Videos and media pipeline:** presigned multipart uploads, job runner, `crates/common`, the media-worker (ffprobe checks, HLS ladder, thumbnails → R2), `HlsPlayer`, watch, feeds, studio, re-check, nightly reconcile, storage caps. The Worker stops calling Stream here.
+5. **5.5 Social:** likes, comments, views + flush, channels, subscriptions, search, avatars (`image_variants`), reports, moderation (takedown deletes renditions).
+6. **5.6 Cutover:** remove D1, Queues, the Durable Object and every Stream piece (code, secrets, webhook, library) from the Worker and the account, rewrite the docs for the new code, E2E on stage.
 
 ```mermaid
 gantt
@@ -350,22 +327,20 @@ gantt
     Launch prep         :done, p4, after p3, 2
     section Hybrid
     Rename (Phase 0)    :p0, after p4, 1
-    Core extraction     :p5, after p0, 7
+    Core + media pipeline :p5, after p0, 10
     Public beta         :p6, after p5, 2
     Beta launch         :milestone, after p6, 0
-    Own media pipeline  :p7, after p6, 6
 ```
 
 **Exit criteria per phase**
 
-- [ ] Rename (Phase 0): a case-insensitive `git grep` for the old name finds only the history note at the top of this roadmap; typecheck, lint, tests and the local E2E journey pass; stage runs as `argus-tube-stage` on the new D1 and R2 resources with the Stream webhook repointed; the old Workers and resources are deleted.
+- [ ] Rename (Phase 0): a case-insensitive `git grep` for the old name finds only the history note at the top of this roadmap; typecheck, lint, tests and the local E2E journey pass; stage runs as `argus-tube-stage` on the new D1 and R2 resources with the Stream webhook repointed (the current Worker still uses Stream until 5.4); the old Workers and resources are deleted.
 - [x] Foundation: a user can sign up and log in on a stage URL; CI deploys stage on merge to `dev`; a test error and its trace show up in Sentry for stage.
 - [x] Upload and watch: a 5-minute video uploads, turns `ready` via webhook, and plays on the watch page.
 - [x] Social: likes, comments, views and subscriptions work and counters stay correct after a DO flush.
 - [ ] Launch prep: superseded. Search, cache, abuse protection, reliability and observability are done; the launch items moved to Phase 6.
-- [ ] Core extraction: the Playwright journey passes on stage with the core on AWS behind the tunnel; the Worker has no D1, Queue or Durable Object bindings; every API route has a Rust integration test covering status transitions, idempotency and ownership; one trace spans browser → Worker → core → Postgres in Sentry.
+- [ ] Core extraction + media pipeline: the Playwright journey passes on stage with the core on AWS behind the tunnel; a 5-minute upload goes browser → S3 → media-worker → R2 and plays as adaptive HLS from `media.<domain>`; the Worker has no D1, Queue or Durable Object bindings, and no Stream code, secret or webhook remains; every API route has a Rust integration test covering status transitions, idempotency and ownership; one trace spans browser → Worker → core → Postgres in Sentry.
 - [ ] Public beta: E2E green on stage, Sentry alerts and dashboards in place, source maps resolving for the client, Worker and core, AWS and Cloudflare budget alerts set, production deployed behind the domain.
-- [ ] Own media pipeline: a 5-minute upload goes browser → S3 → media-worker → R2 and plays as adaptive HLS from `media.<domain>`; every beta video is backfilled; Stream code, secrets and webhook are removed.
 
 ## Observability with Sentry
 
@@ -382,14 +357,13 @@ Sentry stays the single place for errors, traces, logs and metrics. One trace fo
 
 **Privacy:** no PII anywhere: user id only, never email or free text. The JS SDKs keep `dataCollection` off and run `packages/shared/src/sentry-scrub.ts`. The Rust SDK runs with `send_default_pii: false`, and its `before_send` drops cookies, `Authorization`, `X-Edge-Signature` and query strings. Its scrubber is tested against the same vectors (`packages/shared/fixtures/sentry-scrub.json`).
 
-**Custom spans:** `stream.create_upload`, `job.<kind>` (attribute `video.id`), `stats.flush`, `media.transcode`, `media.upload_r2`, `edge.core_call`.
+**Custom spans:** `upload.create`, `job.<kind>` (attribute `video.id`), `stats.flush`, `media.transcode`, `media.upload_r2`, `edge.core_call`.
 
 | Metric | Emitted in | Answers |
 | --- | --- | --- |
 | `upload.started` | core | How many uploads begin |
 | `upload.ready` / `upload.failed` | core (job) / media-worker | Upload success rate |
 | `video.processing_time` | core / media-worker | Time from upload to ready |
-| `webhook.signature_invalid` | Worker | Spoofed webhooks (until Phase 7) |
 | `edge.signature_invalid` | core | Calls that didn't come from our Worker |
 | `edge.core_latency` | Worker | Cost of the edge → core hop |
 | `video.view_recorded`, `stats.flush_rows` | core | Views accepted, flush size |
@@ -397,29 +371,29 @@ Sentry stays the single place for errors, traces, logs and metrics. One trace fo
 | `auth.login_failed` | core | Brute-force attempts |
 | `upload.client_duration`, `player.start_time` | React | What creators and viewers feel |
 
-**Alerts** (Phase 6, [SentrySetup.md](SentrySetup.md)): new production issue; `/api` error rate > 2% for 5 min; p95 `GET /api/videos/:id` > 500 ms; `upload.failed` spike; `webhook.signature_invalid` > 0 or `edge.signature_invalid` > 0; missed `reconcile-videos` check-in; `job.lag` p95 > 5 min.
+**Alerts** (Phase 6, [SentrySetup.md](SentrySetup.md)): new production issue; `/api` error rate > 2% for 5 min; p95 `GET /api/videos/:id` > 500 ms; `upload.failed` spike; `edge.signature_invalid` > 0; missed `reconcile-videos` check-in; `job.lag` p95 > 5 min.
 
 **Dashboards:** upload funnel, API p95 per route (edge and core), job lag and processing time, views per hour, edge → core latency.
 
 ## Testing
 
 - **Worker (Vitest, Workers runtime):** routes validate, rate-limit, verify Turnstile, use the cache, and call a mocked core client with the right signed request. Purge endpoint signature checks.
-- **Core (`cargo test`):** `spawn_app()` starts the app on a random port with a fresh Postgres database per test (named by UUID, migrations applied). `wiremock` mocks Stream and the Worker purge endpoint. The current Vitest cases are ported to cover status transitions, idempotency (repeat likes, redelivered stream events, re-run jobs) and ownership (a second user gets 404 and nothing changes). Recorded Stream webhook payloads stay as fixtures.
+- **Core (`cargo test`):** `spawn_app()` starts the app on a random port with a fresh Postgres database per test (named by UUID, migrations applied). MinIO stands in for S3 and R2, and `wiremock` mocks the Worker purge endpoint. The current Vitest cases are ported to cover status transitions, idempotency (repeat likes, a repeated `uploaded` call, re-run jobs) and ownership (a second user gets 404 and nothing changes).
 - **Shared vectors:** `packages/shared/fixtures/*.json` lists valid and invalid inputs for each schema (handles, titles, comments, …). Zod tests and the Rust domain-type tests both read them, so edge and core validation can't drift.
-- **Media-worker (Phase 7):** a test clip generated with `ffmpeg -f lavfi testsrc` and MinIO as both S3 and R2. Covers the ladder, the duration cap, a corrupt input, and a lease expiring mid-job.
+- **Media-worker:** a test clip generated with `ffmpeg -f lavfi testsrc` and MinIO as both S3 and R2. Covers the ladder, the duration cap, a corrupt input, and a lease expiring mid-job.
 - **E2E (Playwright):** the same journey against local (Worker + compose) or stage.
 
 ## Costs and risks
 
 **Cost drivers** (check current pricing before launch)
 
-- **Cloudflare:** Workers Paid (base fee), KV, R2 storage (no egress), Stream until Phase 7 (minutes stored + delivered, the reason for Phase 7).
+- **Cloudflare:** Workers Paid (base fee), KV, R2 storage (no egress). Stream (minutes stored + delivered) is turned off at the cutover.
 - **AWS:**
-  - ECS Fargate tasks: core ×2, cloudflared ×2, media-worker on demand.
+  - ECS Fargate tasks: core ×2, cloudflared ×2, media-worker ×1 to start (Fargate Spot on stage).
   - RDS (Multi-AZ in production).
   - S3 storage for originals.
   - NAT gateway: an hourly fee plus a per-GB processing fee.
-  - Internet egress, paid **once per rendition** when the media-worker uploads to R2. `sa-east-1` prices egress, Fargate and RDS higher than US regions, so these numbers are checked against `sa-east-1` pricing before Phase 7.
+  - Internet egress, paid **once per rendition** when the media-worker uploads to R2. `sa-east-1` prices egress, Fargate and RDS higher than US regions, so these numbers are checked against `sa-east-1` pricing during 5.2.
 - **Egress levers:**
   - The media-worker runs in public subnets with public IPs, so its R2 uploads skip the NAT processing fee.
   - S3 reads go through a free S3 gateway VPC endpoint.
@@ -438,6 +412,7 @@ Sentry stays the single place for errors, traces, logs and metrics. One trace fo
 | AWS egress for renditions | Paid once per rendition; public-subnet media-worker; ladder capped; review at 1 TB/month |
 | Cost of ffmpeg compute spikes | Upload caps (15 min per video, 2 h per creator); bounded media-worker task count; jobs queue instead of failing |
 | Malicious media files | ffprobe checks, sandboxed ffmpeg, read-only container, timeouts |
+| Pipeline delays the beta (more scope before launch) | No Stream port and no backfill offset it; 5.4 ships the minimal ladder first; the beta gate stays the Phase 5 exit criteria |
 | Job loss or double processing | Leases + `SKIP LOCKED`, idempotent handlers, max attempts, reconcile |
 | Lock-in drifting back in | Core uses only containers, Postgres, the S3 API and env vars; no AWS-only APIs in application code |
 | Copyright or illegal uploads | Report button + takedown ([Moderation.md](Moderation.md)); takedown contact published before the beta |
@@ -452,6 +427,7 @@ Architecture decisions are recorded in [docs/adr](adr/):
 - [0004 Postgres as the job queue](adr/0004-postgres-job-queue.md)
 - [0005 Own media pipeline: originals in S3, outputs in R2](adr/0005-media-pipeline-s3-to-r2.md)
 - [0006 AWS region sa-east-1; Terraform for AWS, existing tools for Cloudflare](adr/0006-aws-region-and-iac.md)
+- [0007 Drop Stream before the beta: own pipeline in Phase 5, no Rust port](adr/0007-drop-stream-before-beta.md)
 
 ## Post-MVP backlog
 

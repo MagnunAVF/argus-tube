@@ -18,9 +18,9 @@ The project was imported from a base project named vidflare. Rename everything b
 **Cloudflare resources (stage, then production)**
 - [ ] Create `argus-tube-db-<env>` (D1) and `argus-tube-media-<env>` (R2) with `scripts/setup-cloudflare.sh`; apply D1 migrations; put the ids in `wrangler.jsonc` (KV namespaces, queues and rate-limit namespaces carry no project name and stay)
 - [ ] Deploy Workers `argus-tube-stage` and `argus-tube-production`; set every secret on them again (secrets don't carry over to a new Worker name); move routes / custom domains
-- [ ] Repoint the account's Stream webhook to the new production Worker; store the returned secret as production's `STREAM_WEBHOOK_SECRET`
+- [ ] Repoint the account's Stream webhook to the new production Worker; store the returned secret as production's `STREAM_WEBHOOK_SECRET` (keeps stage uploads working until 5.4; Stream is removed in 5.6, so don't rename its tokens)
 - [ ] Smoke test stage (sign up, upload, ready via webhook, watch), then delete the old Workers, D1 databases and R2 buckets
-- [ ] Rename the Stream API tokens (`argus-tube-<env>-stream`), Turnstile widgets and allowed hostnames if they carry the old name
+- [ ] Rename the Turnstile widgets and allowed hostnames if they carry the old name
 
 **Sentry**
 - [ ] Rename the Sentry project to `argus-tube`; update the `SENTRY_PROJECT` GitHub variable; new org token `argus-tube-ci` in `SENTRY_AUTH_TOKEN`, old one revoked
@@ -175,7 +175,7 @@ The project was imported from a base project named vidflare. Rename everything b
 
 ## Phase 5: Core extraction (Cloudflare edge + AWS core)
 
-Plan: [Roadmap.md](Roadmap.md) and [ADRs 0001–0004, 0006](adr/). The current Worker keeps running on stage until the cutover (5.6).
+Plan: [Roadmap.md](Roadmap.md) and [ADRs 0001–0007](adr/). Our own media pipeline (formerly Phase 7) is built here, before the beta; Stream is never ported to the core ([ADR 0007](adr/0007-drop-stream-before-beta.md)). The current Worker keeps running on stage, Stream included, until its routes move to the core; everything left of it is removed at the cutover (5.6).
 
 **5.1 Core foundation**
 - [ ] Root `Cargo.toml` workspace; `apps/core` crate (actix-web, sqlx, tokio, tracing, config, secrecy, serde, uuid v7, argon2, utoipa)
@@ -195,13 +195,15 @@ Plan: [Roadmap.md](Roadmap.md) and [ADRs 0001–0004, 0006](adr/). The current W
 - [ ] `infra/bootstrap`: Terraform state bucket (S3 backend, native lock file), ECR repositories, GitHub OIDC deploy role
 - [ ] Terraform CI: `fmt -check`, `validate`, `plan` on PRs touching `infra/`; manual `apply` workflow per environment with approval
 - [ ] `infra/envs/<env>` in `sa-east-1`: VPC (2 AZs, public + private subnets, NAT, S3 gateway endpoint), ECS cluster, ECR, RDS Postgres 16 (stage single-AZ; production Multi-AZ + PITR), Secrets Manager, CloudWatch log groups
+- [ ] S3 originals bucket per env (private, CORS for browser part uploads, lifecycle: abort multipart > 24 h, failed originals 7 days); R2 S3-API credentials for the media-worker in Secrets Manager; `media.<domain>` custom domain on R2 with cache rules (segments `immutable`, playlists short TTL)
+- [ ] Check the cost model against `sa-east-1` prices (Fargate, RDS, NAT, egress to R2)
 - [ ] Cloudflare Tunnel per env (`core-stage`, `core-production`), `cloudflared` ECS service ×2
 - [ ] Edge signature: Worker signs (`X-Edge-Signature`, `EDGE_SHARED_SECRET`), core middleware verifies (5 min tolerance, `edge.signature_invalid` metric)
 - [ ] `utoipa` spec → `apps/core/openapi.json`; `packages/core-client` (`openapi-typescript`); `pnpm gen:core-client`; CI freshness check
 - [ ] Worker core client (`openapi-fetch`) forwarding `X-Request-Id`, `X-Client-IP`, cookie, `sentry-trace`, `baggage`; `edge.core_call` span, `edge.core_latency` metric; 502/503 mapping
 - [ ] `POST /api/internal/cache/purge` (separate Hono sub-app, `CORE_SHARED_SECRET`); core `cache_purge` job calling it
 - [ ] Shared test vectors in `packages/shared/fixtures/`, run by Vitest and by the core's domain tests
-- [ ] Deploy workflows: image → ECR, `core migrate` one-off task, ECS service update, then `wrangler deploy`; Sentry release for the core
+- [ ] Deploy workflows: core and media-worker images → ECR, `core migrate` one-off task, ECS service updates, then `wrangler deploy`; Sentry release for the core and media-worker
 - [ ] `CORE_URL` var per env in `wrangler.jsonc`; secrets per env (wrangler + Secrets Manager); `wrangler types`
 
 **5.3 Auth and profile**
@@ -209,69 +211,57 @@ Plan: [Roadmap.md](Roadmap.md) and [ADRs 0001–0004, 0006](adr/). The current W
 - [ ] Worker: auth routes as proxies keeping rate limits (per-user keys on the session cookie hash) and Turnstile
 - [ ] Rust tests ported from `auth.test.ts`, `profile.test.ts`, `session.test.ts`
 
-**5.4 Videos (Stream ported to Rust)**
-- [ ] Core `stream` module: direct creator upload (`meta.env`, `meta.videoId`, `maxDurationSeconds`), delete, status, `requireSignedURLs`; `stream.create_upload` span; `wiremock` tests
-- [ ] Uploads, `uploaded`, status, edit, delete, storage budget and caps
-- [ ] Webhook: Worker verifies HMAC and forwards to its core `/internal/stream-events`; production relays `stage` events to the stage Worker (`STAGE_STREAM_WEBHOOK_SECRET`); remove `STAGE_EVENTS`
-- [ ] `stream_event` job handler with the consumer's rules (idempotent, never downgrade `ready`, unknown uid acked); recorded payloads as fixtures
+**5.4 Videos and media pipeline**
 - [ ] Job runner: claim with `SKIP LOCKED`, lease + heartbeat, backoff, `max_attempts`, `job.<kind>` spans, `job.lag` metric
-- [ ] Video detail, home feed, channel videos, studio list, studio re-check (`syncWithStream` port)
-- [ ] Nightly reconcile under an advisory lock, Sentry cron monitor `reconcile-videos`, same caps and stage-only orphan cleanup
-- [ ] Worker routes as proxies with the KV cache; lifecycle test (upload → webhook → job → ready) in Rust
+- [ ] `crates/common` extracted (config, telemetry, db, storage, jobs) for the core and the media-worker
+- [ ] Core: presigned multipart upload (create, part URLs, re-sign parts, complete) with size and storage caps; `uploaded` completes and enqueues `transcode` in one transaction; `upload.create` span
+- [ ] `apps/media-worker`: claim `transcode` jobs, ffprobe checks (15 min cap, valid stream), ffmpeg HLS CMAF ladder (360/720/1080p, never above source) + poster thumbnail, upload to R2, mark ready, enqueue purge; sandboxing (`-protocol_whitelist file`, timeouts, scratch dir, non-root read-only container); `media.transcode` / `media.upload_r2` spans
+- [ ] media-worker ECS service per env (public subnets, 1 task to start, Fargate Spot on stage), Dockerfile with ffmpeg, added to `compose.yaml`
+- [ ] Client: `@uppy/aws-s3` multipart in `UploadDropzone` (replaces tus-js-client)
+- [ ] Client: `HlsPlayer` (hls.js, code-split) replacing `StreamPlayer`; `player.start_time` kept
+- [ ] Video detail, home feed, channel videos, studio list, studio re-check (job state, re-enqueue failed or expired `transcode`)
+- [ ] Nightly reconcile under an advisory lock (expired leases, videos stuck in `uploading` / `processing`), Sentry cron monitor `reconcile-videos`
+- [ ] Worker video routes as proxies with the KV cache; the Worker stops calling Stream
+- [ ] Tests: lavfi test clip, MinIO as S3 and R2, corrupt input, over-long input, lease expiry; lifecycle test (create → parts → uploaded → transcode → ready) in Rust
 
 **5.5 Social, search and moderation**
 - [ ] Likes, comments (soft delete), subscriptions with counters in one transaction
 - [ ] Views: `video_views` insert + 60 s flush (`stats.flush` span, `stats.flush_rows`, `video.view_recorded`)
 - [ ] Channels, subscriptions feed, search (`websearch_to_tsquery`, public-listing filter)
-- [ ] Avatars: Worker keeps the R2 write, the core stores `avatar_key`
-- [ ] Reports, moderation (token, takedown with Stream `requireSignedURLs`, restore, dismiss)
+- [ ] Avatars: presigned S3 PUT for the original, `image_variants` job with libvips → WebP variants on R2 served from `media.<domain>`
+- [ ] Reports, moderation (token, takedown: `delete_renditions` job + Cloudflare cache purge by prefix, original kept in S3; restore re-transcodes; dismiss)
 - [ ] Rust tests ported from the remaining route tests (ownership, idempotency, counters)
 
 **5.6 Cutover**
 - [ ] Remove D1, Queues, the `VideoStats` DO (add a `deleted_classes` migration tag), Drizzle and `migrations/` from `apps/web`; `wrangler types`
+- [ ] Remove Stream: `services/stream.ts`, `lib/stream-sync.ts`, the webhook route and replay script, `StreamPlayer`, tus-js-client, `STREAM_*` secrets; delete the account webhook, the Stream API tokens and every video in the library; turn Stream off
 - [ ] Worker tests rewritten for the gateway role (validation, limits, Turnstile, cache, signing)
 - [ ] Rewrite `apps/web/src/worker/CLAUDE.md`, `LocalDevelopment.md`, `CloudflareSetup.md`, `SentrySetup.md`, `Moderation.md` for the new code; add `docs/AwsSetup.md`
-- [ ] Delete the stage D1 database and queues
+- [ ] Delete the stage and production D1 databases and queues
 - [ ] Playwright journey green on local (Worker + compose) and on stage
 
 **Exit criteria**
 - [ ] Journey passes on stage with the core on AWS behind the tunnel
-- [ ] Worker has no D1, Queue or Durable Object bindings
+- [ ] A 5-minute upload goes browser → S3 → media-worker → R2 and plays as adaptive HLS from `media.<domain>`
+- [ ] Worker has no D1, Queue or Durable Object bindings, and no Stream code, secret or webhook remains
 - [ ] Every API route has a Rust integration test (status transitions, idempotency, ownership)
 - [ ] One Sentry trace spans browser → Worker → core → Postgres
 
 ## Phase 6: Public beta
 
-- [ ] Alerts: new prod issue, `/api` error rate > 2%, p95 video detail > 500 ms, `upload.failed` spike, `webhook.signature_invalid` > 0, `edge.signature_invalid` > 0, missed `reconcile-videos` check-in, `job.lag` p95 > 5 min (update [SentrySetup.md](SentrySetup.md) step 8, then create them)
+- [ ] Alerts: new prod issue, `/api` error rate > 2%, p95 video detail > 500 ms, `upload.failed` spike, `edge.signature_invalid` > 0, missed `reconcile-videos` check-in, `job.lag` p95 > 5 min (update [SentrySetup.md](SentrySetup.md) step 8, then create them)
 - [ ] Dashboards: upload funnel, API p95 per route (edge and core), job lag and processing time, views per hour, edge → core latency (step 9)
-- [ ] Budget alerts: AWS Budgets (per env), Cloudflare (Stream, Workers, R2)
+- [ ] Budget alerts: AWS Budgets (per env), Cloudflare (Workers, KV, R2)
 - [ ] Playwright E2E green with `E2E_BASE_URL=<stage>`
-- [ ] Source maps resolving for client, Worker and core
+- [ ] Source maps resolving for client, Worker, core and media-worker
 - [ ] Production deploy behind the custom domain; takedown contact published
 
 **Exit criteria**
 - [ ] E2E green, alerts and dashboards in place, budgets set, production live → **Public beta**
 
-## Phase 7: Own media pipeline (replaces Stream)
+## ~~Phase 7: Own media pipeline~~
 
-Plan: [Roadmap.md](Roadmap.md), [ADR 0005](adr/0005-media-pipeline-s3-to-r2.md).
-
-- [ ] `crates/common` extracted (config, telemetry, db, storage, jobs) for the core and the media-worker
-- [ ] S3 originals bucket per env (private, lifecycle: abort multipart > 24 h, failed originals 7 days); R2 credentials for the media-worker; `media.<domain>` custom domain on R2 with cache rules
-- [ ] Core: presigned multipart upload (create, part URLs, complete) with caps; `uploaded` completes and enqueues `transcode` in one transaction
-- [ ] Client: `@uppy/aws-s3` multipart in `UploadDropzone`
-- [ ] `apps/media-worker`: claim jobs, ffprobe checks (15 min cap, valid stream), ffmpeg HLS CMAF ladder + thumbnails, upload to R2, mark ready, enqueue purge; sandboxing; `media.transcode` / `media.upload_r2` spans
-- [ ] `image_variants` job with libvips; avatars move to S3 originals + R2 variants
-- [ ] Client: `HlsPlayer` (hls.js, code-split) replacing `StreamPlayer`; `player.start_time` kept
-- [ ] Takedown: `delete_renditions` job + Cloudflare cache purge by prefix; restore re-transcodes
-- [ ] Reconcile: expired leases, stuck `processing` videos
-- [ ] Tests: lavfi test clip, MinIO as S3 and R2, corrupt input, lease expiry
-- [ ] Backfill: copy beta videos from Stream (downloads API) to S3, transcode, switch per video
-- [ ] Remove Stream: module, webhook route, `stream_uid`, secrets, account webhook; drop "Stream across environments" from the docs
-
-**Exit criteria**
-- [ ] A 5-minute upload goes browser → S3 → media-worker → R2 and plays as adaptive HLS from `media.<domain>`
-- [ ] Every beta video backfilled; Stream removed
+Folded into Phase 5 (5.2, 5.4, 5.5, 5.6) on Dec 8, 2026: the beta launches on our own pipeline, Stream is never ported to the core, and there is no backfill. See [ADR 0007](adr/0007-drop-stream-before-beta.md).
 
 ## Post-MVP backlog
 

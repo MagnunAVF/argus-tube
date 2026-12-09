@@ -1,6 +1,6 @@
 # vidflare
 
-A YouTube-style video platform: creators upload videos; viewers watch, like, comment, subscribe and search. Today one Cloudflare Worker serves the React app and the Hono API, and Cloudflare Stream handles every video byte. It is moving to a hybrid architecture: Cloudflare at the edge (SPA, Hono gateway, rate limits, cache, CDN, R2) and a Rust + Postgres core on AWS with its own ffmpeg media pipeline. See the [Roadmap](docs/Roadmap.md).
+A YouTube-style video platform: creators upload videos; viewers watch, like, comment, subscribe and search. Today one Cloudflare Worker serves the React app and the Hono API, and Cloudflare Stream handles every video byte. It is moving to a hybrid architecture: Cloudflare at the edge (SPA, Hono gateway, rate limits, cache, CDN, R2) and a Rust + Postgres core on AWS with its own ffmpeg media pipeline, which replaces Stream before the public beta. See the [Roadmap](docs/Roadmap.md).
 
 ## Docs
 

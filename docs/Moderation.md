@@ -1,6 +1,6 @@
 # Moderation: reports and manual takedown
 
-> **Changing.** From Phase 5 the moderation API is served by the Rust core behind the Worker (same routes and token). From Phase 7 a takedown deletes the video's renditions in R2 and purges the CDN instead of turning on Stream `requireSignedURLs`; the original stays in S3, and restore re-transcodes. See [Roadmap.md](Roadmap.md), "Reports and takedown".
+> **Changing.** From Phase 5 the moderation API is served by the Rust core behind the Worker (same routes and token), and a takedown deletes the video's renditions in R2 and purges the CDN instead of turning on Stream `requireSignedURLs`; the original stays in S3, and restore re-transcodes. See [Roadmap.md](Roadmap.md), "Reports and takedown".
 
 Viewers report videos from the watch page. A person reviews each report and, when a video breaks the rules, takes it down with the moderation API. There is no moderation UI in the MVP (moderation tooling is post-MVP in the roadmap); the API below is called with `curl`.
 

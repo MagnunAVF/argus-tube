@@ -143,7 +143,7 @@
         "producers": [
           { "binding": "EVENTS", "queue": "stream-events-production" },
           // Production only: the account's single Stream webhook lands here, and stage-tagged
-          // events are forwarded to stage's queue (see "Stream across environments").
+          // events are forwarded to stage's queue (see docs/CloudflareSetup.md, step 3).
           { "binding": "STAGE_EVENTS", "queue": "stream-events-stage" },
         ],
         "consumers": [{ "queue": "stream-events-production", "max_batch_size": 10 }],
