@@ -4,7 +4,7 @@ Task tracker for the MVP, derived from [Roadmap.md](Roadmap.md). Tick items as t
 
 ## Phase 0: Rename to argus-tube (next)
 
-The project was imported from a base project named vidflare. Rename everything before Phase 5, while nothing is public: Cloudflare can't rename D1 databases, R2 buckets or Workers, so those are recreated, and stage data is reset. D1 and the queues are recreated too, even though Phase 5 removes them, so config stays consistent and simple until then. Plan: [Roadmap.md](Roadmap.md).
+The project was imported from a base project named vidflare. Rename everything before Phase 5, while nothing is public: Cloudflare can't rename D1 databases, R2 buckets or Workers, so those are recreated, and stage data is reset. D1 and the queues are recreated too, even though Phase 5 removes them, so config stays consistent and simple until then. Stream is left alone: no Stream resource is created, renamed or repointed, because 5.4 replaces it and 5.6 deletes it ([ADR 0007](adr/0007-drop-stream-before-beta.md)). Plan: [Roadmap.md](Roadmap.md).
 
 **Code and repo**
 - [ ] Root `package.json` name `argus-tube`; `@vidflare/shared` → `@argus-tube/shared` (`packages/shared/package.json`, `apps/web/package.json`, every import, `pnpm install` to refresh the lockfile)
@@ -17,9 +17,8 @@ The project was imported from a base project named vidflare. Rename everything b
 
 **Cloudflare resources (stage, then production)**
 - [ ] Create `argus-tube-db-<env>` (D1) and `argus-tube-media-<env>` (R2) with `scripts/setup-cloudflare.sh`; apply D1 migrations; put the ids in `wrangler.jsonc` (KV namespaces, queues and rate-limit namespaces carry no project name and stay)
-- [ ] Deploy Workers `argus-tube-stage` and `argus-tube-production`; set every secret on them again (secrets don't carry over to a new Worker name); move routes / custom domains
-- [ ] Repoint the account's Stream webhook to the new production Worker; store the returned secret as production's `STREAM_WEBHOOK_SECRET` (keeps stage uploads working until 5.4; Stream is removed in 5.6, so don't rename its tokens)
-- [ ] Smoke test stage (sign up, upload, ready via webhook, watch), then delete the old Workers, D1 databases and R2 buckets
+- [ ] Deploy Workers `argus-tube-stage` and `argus-tube-production`; set every secret on them again (secrets don't carry over to a new Worker name; the existing `STREAM_*` values are copied as they are, only because `wrangler deploy` requires them); move routes / custom domains
+- [ ] Smoke test stage (sign up, log in, home feed, channel page, settings; uploads are out of scope until 5.4), then delete the old Workers, D1 databases and R2 buckets
 - [ ] Rename the Turnstile widgets and allowed hostnames if they carry the old name
 
 **Sentry**
@@ -28,7 +27,7 @@ The project was imported from a base project named vidflare. Rename everything b
 **Exit criteria**
 - [ ] A case-insensitive `git grep` for the old name finds only the history note at the top of the roadmap
 - [ ] `pnpm typecheck && pnpm lint && pnpm test` and the local E2E journey pass
-- [ ] Stage runs as `argus-tube-stage` on the new resources, with webhooks arriving; old resources deleted
+- [ ] Stage runs as `argus-tube-stage` on the new resources; old resources deleted
 
 ## Phase 1: Foundation (weeks 1–2)
 

@@ -12,7 +12,7 @@ That meant building Stream support twice (once in the Worker, once in the core) 
 
 - The core never talks to Stream. The media pipeline from [ADR 0005](0005-media-pipeline-s3-to-r2.md) (presigned multipart to S3, a Rust media-worker on ECS Fargate in `sa-east-1` running ffmpeg and libvips, renditions written to R2 and served from `media.<domain>`) is built in Phase 5, milestone 5.4, before the public beta.
 - Phase 7 is folded into Phase 5. The public beta (Phase 6) launches on our own pipeline.
-- Until 5.4 lands, the current Worker keeps using Stream on stage unchanged (direct uploads, the account's single webhook routed by `meta.env`). Phase 0 only repoints that webhook to the renamed production Worker so stage keeps working.
+- No more work goes into Stream. Phase 0 creates, renames and repoints nothing on Stream; it only copies the existing `STREAM_*` secret values to the renamed Workers, because `wrangler deploy` requires them. Stage uploads are out of scope from Phase 0 until 5.4 replaces them.
 - At the cutover (5.6), Stream is removed completely: the Worker's Stream code and webhook route, the `STREAM_*` secrets, the account webhook, the API tokens, and every video in the library. Nothing is backfilled.
 
 ## Consequences

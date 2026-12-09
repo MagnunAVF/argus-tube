@@ -239,7 +239,7 @@ sequenceDiagram
 - **Capacity:** one media-worker task per environment to start (Fargate Spot on stage), capped at a few tasks. Jobs queue rather than fail; scale out if `job.lag` for `transcode` grows.
 - **No backfill:** no production video exists, and stage's Stream videos are test data. At the cutover they are deleted with the Stream library ([ADR 0007](adr/0007-drop-stream-before-beta.md)).
 
-**Until 5.4 lands**, the current Worker keeps uploading to Stream on stage, with the account's single webhook routed by `meta.env` as today. Nothing about Stream is ported to the core.
+**Until 5.4 lands**, the current Worker's Stream code stays in place but nothing more is done for it: Phase 0 doesn't repoint the account webhook to the renamed Worker, so stage uploads are not expected to work between Phase 0 and 5.4. Nothing about Stream is ported to the core.
 
 ### Playback
 
@@ -334,7 +334,7 @@ gantt
 
 **Exit criteria per phase**
 
-- [ ] Rename (Phase 0): a case-insensitive `git grep` for the old name finds only the history note at the top of this roadmap; typecheck, lint, tests and the local E2E journey pass; stage runs as `argus-tube-stage` on the new D1 and R2 resources with the Stream webhook repointed (the current Worker still uses Stream until 5.4); the old Workers and resources are deleted.
+- [ ] Rename (Phase 0): a case-insensitive `git grep` for the old name finds only the history note at the top of this roadmap; typecheck, lint, tests and the local E2E journey pass; stage runs as `argus-tube-stage` on the new D1 and R2 resources; the old Workers and resources are deleted. Stream is not touched (uploads on stage are out of scope until 5.4).
 - [x] Foundation: a user can sign up and log in on a stage URL; CI deploys stage on merge to `dev`; a test error and its trace show up in Sentry for stage.
 - [x] Upload and watch: a 5-minute video uploads, turns `ready` via webhook, and plays on the watch page.
 - [x] Social: likes, comments, views and subscriptions work and counters stay correct after a DO flush.
